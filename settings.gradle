@@ -1,0 +1,2 @@
+rootProject.name = "GrabarVideo15s"
+include ':app'
