@@ -21,9 +21,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.util.Range
 import androidx.core.app.NotificationCompat
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 @Suppress("DEPRECATION")
@@ -48,6 +52,16 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         val exposureMsRangeCache = AtomicReference(Pair(0.1f, 200.0f))
         val frameDurationMsRangeCache = AtomicReference(Pair(16.6f, 500.0f))
         val activeApiLabel = AtomicReference("Camera2")
+
+        // Último cuadro JPEG (ya girado) para la vista previa de la app y el servidor HTTP
+        val latestFrame = AtomicReference<ByteArray?>(null)
+        val latestFrameTimeMs = AtomicLong(0L)
+
+        // true mientras la pantalla de la app está visible (vista previa más fluida)
+        val previewActive = AtomicBoolean(false)
+
+        // Texto informativo del control de brillo automático
+        val autoBrightnessInfo = AtomicReference("")
 
         fun startService(context: Context) {
             PrefsManager.setServiceEnabled(context, true)
@@ -97,9 +111,25 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     private var httpServer: MjpegHttpServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    private val latestJpegBytes = AtomicReference<ByteArray?>(null)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var autoController: AutoBrightnessController? = null
+    private var autoEnabled = false
+    private var repeatingBuilder: CaptureRequest.Builder? = null
+    private var aeCompMin = 0
+    private var aeCompMax = 0
+    private var userEv = 0
+    private val autoTick = object : Runnable {
+        override fun run() {
+            try {
+                doAutoBrightnessTick()
+            } catch (_: Exception) {
+            }
+            if (autoEnabled) mainHandler.postDelayed(this, 1000L)
+        }
+    }
     private var actualWidth = PrefsManager.DEFAULT_WIDTH
     private var actualHeight = PrefsManager.DEFAULT_HEIGHT
+    private var rotationDeg = 0
     private var segmentsRecorded = 0
 
     override fun onCreate() {
@@ -160,7 +190,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         val ip = NetworkUtils.getLocalIpAddress()
         currentIpUrl.set("http://$ip:$HTTP_PORT/shot.jpg")
         httpServer = MjpegHttpServer(HTTP_PORT) {
-            latestJpegBytes.get()
+            latestFrame.get()
         }.apply { start() }
     }
 
@@ -250,10 +280,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
                 val image = ir.acquireLatestImage() ?: return@setOnImageAvailableListener
                 try {
                     segmenter?.submitYuv420Image(image)
-                    val jpeg = segmenter?.getLatestJpegBytes()
-                    if (jpeg != null) {
-                        latestJpegBytes.set(jpeg)
-                    }
+                    publishLatestJpeg()
                 } catch (_: Exception) {
                 } finally {
                     image.close()
@@ -293,6 +320,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         chars: CameraCharacteristics
     ) {
         try {
+            var adaptiveWanted = false
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(reader.surface)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
@@ -349,6 +377,29 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
                         evStep.coerceIn(compRange.lower, compRange.upper)
                     )
                 }
+
+                // Brillo automático día/noche: se permite que la cámara baje los FPS de noche
+                // (exposiciones más largas = imagen más clara) y se corrige el EV según el brillo medido.
+                if (PrefsManager.isAutoBrightness(this)) {
+                    val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    if (ranges != null && ranges.isNotEmpty()) {
+                        val idx = pickFpsRangeIndex(
+                            IntArray(ranges.size) { ranges[it].lower },
+                            IntArray(ranges.size) { ranges[it].upper },
+                            PrefsManager.getFps(this),
+                            5
+                        )
+                        if (idx >= 0) {
+                            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(ranges[idx].lower, ranges[idx].upper))
+                        }
+                    }
+                    if (compRange != null && compRange.upper > compRange.lower) {
+                        aeCompMin = compRange.lower
+                        aeCompMax = compRange.upper
+                        userEv = evStep.coerceIn(compRange.lower, compRange.upper)
+                        adaptiveWanted = true
+                    }
+                }
             }
 
             if (supportsManual && manualFdOn) {
@@ -362,10 +413,12 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
                         captureSession = session
                         try {
                             session.setRepeatingRequest(builder.build(), null, cameraHandler)
+                            repeatingBuilder = builder
+                            if (adaptiveWanted) startAutoBrightness()
                             isRunning.set(true)
                             val ip = NetworkUtils.getLocalIpAddress()
                             currentIpUrl.set("http://$ip:$HTTP_PORT/shot.jpg")
-                            val status = "Grabando ${actualWidth}x${actualHeight} (${activeApiLabel.get()}) | http://$ip:$HTTP_PORT/shot.jpg"
+                            val status = "Grabando ${outputWidth()}x${outputHeight()} (${activeApiLabel.get()}) | http://$ip:$HTTP_PORT/shot.jpg"
                             currentStatusText.set(status)
                             updateNotification(status)
                         } catch (e: Exception) {
@@ -412,17 +465,33 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
                 PrefsManager.getFps(this) * 1000
             }
 
+            val adaptiveCam1 = PrefsManager.isAutoBrightness(this) &&
+                !PrefsManager.isManualIsoEnabled(this) &&
+                PrefsManager.getIso(this) == "auto"
+
             val fpsRanges = params.supportedPreviewFpsRange
             if (!fpsRanges.isNullOrEmpty()) {
-                var bestRange = fpsRanges[0]
-                var minDiff = Int.MAX_VALUE
-                for (r in fpsRanges) {
-                    val diff = kotlin.math.abs(r[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] - reqFps)
-                    if (diff < minDiff) {
-                        minDiff = diff
-                        bestRange = r
+                var rangeIdx = -1
+                if (adaptiveCam1) {
+                    // Permite bajar los FPS de noche para ganar luz
+                    rangeIdx = pickFpsRangeIndex(
+                        IntArray(fpsRanges.size) { fpsRanges[it][Camera.Parameters.PREVIEW_FPS_MIN_INDEX] },
+                        IntArray(fpsRanges.size) { fpsRanges[it][Camera.Parameters.PREVIEW_FPS_MAX_INDEX] },
+                        reqFps,
+                        5000
+                    )
+                }
+                if (rangeIdx < 0) {
+                    var minDiff = Int.MAX_VALUE
+                    for ((i, r) in fpsRanges.withIndex()) {
+                        val diff = kotlin.math.abs(r[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] - reqFps)
+                        if (diff < minDiff) {
+                            minDiff = diff
+                            rangeIdx = i
+                        }
                     }
                 }
+                val bestRange = fpsRanges[rangeIdx.coerceAtLeast(0)]
                 params.setPreviewFpsRange(
                     bestRange[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
                     bestRange[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]
@@ -452,6 +521,12 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
             exposureRangeCache.set(Pair(minExp, maxExp))
             val desiredExp = PrefsManager.getExposureStep(this).coerceIn(minExp, maxExp)
             params.exposureCompensation = desiredExp
+            val cam1AutoOk = adaptiveCam1 && maxExp > minExp
+            if (cam1AutoOk) {
+                aeCompMin = minExp
+                aeCompMax = maxExp
+                userEv = desiredExp
+            }
 
             val focusModes = params.supportedFocusModes
             if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
@@ -472,10 +547,11 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
             cam.startPreview()
 
             camera1 = cam
+            if (cam1AutoOk) startAutoBrightness()
             isRunning.set(true)
             val ip = NetworkUtils.getLocalIpAddress()
             currentIpUrl.set("http://$ip:$HTTP_PORT/shot.jpg")
-            val initStatus = "Grabando ${actualWidth}x${actualHeight} (${activeApiLabel.get()}) | http://$ip:$HTTP_PORT/shot.jpg"
+            val initStatus = "Grabando ${outputWidth()}x${outputHeight()} (${activeApiLabel.get()}) | http://$ip:$HTTP_PORT/shot.jpg"
             currentStatusText.set(initStatus)
             updateNotification(initStatus)
         } catch (e: Exception) {
@@ -490,6 +566,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         val qualityPct = PrefsManager.getQualityPercent(this)
         val bitrate = PrefsManager.computeSafeVideoBitrate(qualityPct)
         val outDir = File(OUTPUT_DIR_PATH)
+        rotationDeg = PrefsManager.getRotation(this)
 
         segmenter = SeamlessMp4Segmenter(
             outputDir = outDir,
@@ -497,26 +574,35 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
             height = actualHeight,
             fps = PrefsManager.getFps(this),
             videoBitrate = bitrate,
+            rotationDegrees = rotationDeg,
             onSegmentCompleted = { _ -> },
             onStatsUpdated = { count, info ->
                 segmentsRecorded = count
                 val ip = NetworkUtils.getLocalIpAddress()
                 currentIpUrl.set("http://$ip:$HTTP_PORT/shot.jpg")
-                val status = "Grabando ${actualWidth}x${actualHeight} @ ${PrefsManager.getFps(this)}fps | Videos: $count | $info"
+                val status = "Grabando ${outputWidth()}x${outputHeight()} @ ${PrefsManager.getFps(this)}fps | Videos: $count | $info"
                 currentStatusText.set(status)
                 updateNotification(status)
             }
         ).apply { start() }
     }
 
+    private fun publishLatestJpeg() {
+        val jpeg = segmenter?.getLatestJpegBytes() ?: return
+        if (jpeg !== latestFrame.get()) {
+            latestFrame.set(jpeg)
+            latestFrameTimeMs.set(System.currentTimeMillis())
+        }
+    }
+
+    private fun outputWidth(): Int = if (rotationDeg == 90 || rotationDeg == 270) actualHeight else actualWidth
+    private fun outputHeight(): Int = if (rotationDeg == 90 || rotationDeg == 270) actualWidth else actualHeight
+
     override fun onPreviewFrame(data: ByteArray?, camera: Camera?) {
         if (data == null || camera == null) return
         try {
             segmenter?.submitNv21Frame(data, actualWidth, actualHeight)
-            val jpeg = segmenter?.getLatestJpegBytes()
-            if (jpeg != null) {
-                latestJpegBytes.set(jpeg)
-            }
+            publishLatestJpeg()
         } catch (_: Exception) {
         } finally {
             camera.addCallbackBuffer(data)
@@ -524,6 +610,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     }
 
     private fun stopCamera2Only() {
+        repeatingBuilder = null
         try {
             captureSession?.close()
         } catch (_: Exception) {
@@ -552,6 +639,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     }
 
     private fun stopCameraAndRecording() {
+        stopAutoBrightness()
         stopCamera2Only()
 
         try {
@@ -570,6 +658,72 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
 
         segmenter?.stop()
         segmenter = null
+        latestFrame.set(null)
+    }
+
+    /**
+     * Elige el rango de FPS de la cámara que permita bajar más los cuadros por segundo de noche
+     * (exposiciones más largas = imagen más clara) sin pasar mucho del FPS pedido.
+     * @return índice elegido, o -1 si no hay datos. 'minFloor' evita rangos que bajan a casi 0 FPS.
+     */
+    private fun pickFpsRangeIndex(lowers: IntArray, uppers: IntArray, wantFps: Int, minFloor: Int): Int {
+        if (lowers.isEmpty() || lowers.size != uppers.size) return -1
+        // wantFps y minFloor deben venir en la misma unidad que los rangos
+        // (Camera2: FPS, p. ej. 24; Camera1: milésimas, p. ej. 24000)
+        val want = wantFps
+
+        val capable = uppers.indices.filter { uppers[it] >= want }
+        if (capable.isEmpty()) {
+            return uppers.indices.maxByOrNull { uppers[it] } ?: -1
+        }
+        val minUpper = capable.minOf { uppers[it] }
+        val limit = maxOf(want * 3 / 2, minUpper)
+        var pool = capable.filter { uppers[it] <= limit }
+        val floorOk = pool.filter { lowers[it] >= minFloor }
+        if (floorOk.isNotEmpty()) pool = floorOk
+        return pool.minWithOrNull(compareBy<Int>({ lowers[it] }, { uppers[it] })) ?: -1
+    }
+
+    private fun startAutoBrightness() {
+        mainHandler.removeCallbacks(autoTick)
+        autoController = AutoBrightnessController().also { it.reset() }
+        autoEnabled = true
+        autoBrightnessInfo.set("Brillo auto: midiendo...")
+        mainHandler.postDelayed(autoTick, 2000L)
+    }
+
+    private fun stopAutoBrightness() {
+        autoEnabled = false
+        mainHandler.removeCallbacks(autoTick)
+        autoController = null
+        autoBrightnessInfo.set("")
+    }
+
+    private fun doAutoBrightnessTick() {
+        val ctl = autoController ?: return
+        val luma = segmenter?.latestMeanLuma ?: -1
+        if (luma < 0) return
+
+        val changed = ctl.update(luma, aeCompMin - userEv, aeCompMax - userEv)
+        val ev = (userEv + ctl.offset).coerceIn(aeCompMin, aeCompMax)
+        autoBrightnessInfo.set("Brillo auto: luma $luma/255, EV ${if (ev > 0) "+" else ""}$ev")
+        if (changed) applyExposureCompensation(ev)
+    }
+
+    private fun applyExposureCompensation(ev: Int) {
+        val builder = repeatingBuilder
+        val session = captureSession
+        if (builder != null && session != null) {
+            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+            return
+        }
+        val cam = camera1
+        if (cam != null) {
+            val p = cam.parameters
+            p.exposureCompensation = ev
+            cam.parameters = p
+        }
     }
 
     private fun chooseBestSize(sizes: List<Pair<Int, Int>>, reqW: Int, reqH: Int): Pair<Int, Int> {
