@@ -4,16 +4,21 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
@@ -25,6 +30,11 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private val permRequestCode = 2001
+
+    private lateinit var ivPreview: ImageView
+    private lateinit var tvPreviewHint: TextView
+    private lateinit var tvRotationLabel: TextView
+    private lateinit var cbAutoBrightness: CheckBox
 
     private lateinit var tvIpUrl: TextView
     private lateinit var tvStatus: TextView
@@ -72,14 +82,94 @@ class MainActivity : AppCompatActivity() {
     private val statusRefresher = object : Runnable {
         override fun run() {
             tvIpUrl.text = "Stream JPG: ${CameraRecorderService.currentIpUrl.get()}"
-            tvStatus.text = "Estado: ${CameraRecorderService.currentStatusText.get()}"
+            val auto = CameraRecorderService.autoBrightnessInfo.get()
+            tvStatus.text = "Estado: ${CameraRecorderService.currentStatusText.get()}" +
+                if (!auto.isNullOrEmpty()) "\n$auto" else ""
             uiHandler.postDelayed(this, 1000)
         }
+    }
+
+    // ---- Vista previa en tiempo real (la decodificación se hace fuera del hilo de la interfaz)
+    private var previewThread: HandlerThread? = null
+    private var previewHandler: Handler? = null
+    private var lastShownFrame: ByteArray? = null
+    private var previewHintVisible = true
+
+    private val previewRunnable = object : Runnable {
+        override fun run() {
+            val handler = previewHandler ?: return
+            val jpeg = CameraRecorderService.latestFrame.get()
+            val ageMs = System.currentTimeMillis() - CameraRecorderService.latestFrameTimeMs.get()
+
+            if (jpeg != null && ageMs < 3000L) {
+                if (jpeg !== lastShownFrame) {
+                    lastShownFrame = jpeg
+                    val bmp = decodePreview(jpeg)
+                    if (bmp != null) {
+                        uiHandler.post {
+                            ivPreview.setImageBitmap(bmp)
+                            tvPreviewHint.visibility = View.GONE
+                        }
+                        previewHintVisible = false
+                    }
+                }
+            } else if (!previewHintVisible) {
+                previewHintVisible = true
+                lastShownFrame = null
+                uiHandler.post {
+                    ivPreview.setImageDrawable(null)
+                    tvPreviewHint.visibility = View.VISIBLE
+                }
+            }
+            handler.postDelayed(this, 80L)
+        }
+    }
+
+    private fun decodePreview(jpeg: ByteArray): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 960 || bounds.outHeight / sample > 960) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun startPreview() {
+        CameraRecorderService.previewActive.set(true)
+        if (previewThread != null) return
+        val t = HandlerThread("PreviewDecodeThread").apply { start() }
+        previewThread = t
+        previewHandler = Handler(t.looper)
+        previewHintVisible = true
+        lastShownFrame = null
+        previewHandler?.post(previewRunnable)
+    }
+
+    private fun stopPreview() {
+        CameraRecorderService.previewActive.set(false)
+        previewHandler?.removeCallbacks(previewRunnable)
+        previewThread?.quitSafely()
+        previewThread = null
+        previewHandler = null
+        lastShownFrame = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        ivPreview = findViewById(R.id.ivPreview)
+        tvPreviewHint = findViewById(R.id.tvPreviewHint)
+        tvRotationLabel = findViewById(R.id.tvRotationLabel)
+        cbAutoBrightness = findViewById(R.id.cbAutoBrightness)
+        val btnRotate: Button = findViewById(R.id.btnRotate)
 
         tvIpUrl = findViewById(R.id.tvIpUrl)
         tvStatus = findViewById(R.id.tvStatus)
@@ -134,6 +224,15 @@ class MainActivity : AppCompatActivity() {
             requestBatteryOptimizationExemption()
         }
 
+        // Cada toque gira el video 90° más (0 -> 90 -> 180 -> 270 -> 0). Se guarda y aplica al instante.
+        btnRotate.setOnClickListener {
+            val next = (PrefsManager.getRotation(this) + 90) % 360
+            PrefsManager.setRotation(this, next)
+            updateRotationLabel()
+            CameraRecorderService.restartCameraPipeline(this)
+            Toast.makeText(this, "Giro del video: $next°", Toast.LENGTH_SHORT).show()
+        }
+
         requestBatteryOptimizationExemption()
         if (hasAllPermissions()) {
             if (PrefsManager.isServiceEnabled(this)) {
@@ -149,11 +248,13 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshHardwareLists()
         uiHandler.post(statusRefresher)
+        startPreview()
     }
 
     override fun onPause() {
         super.onPause()
         uiHandler.removeCallbacks(statusRefresher)
+        stopPreview()
     }
 
     private fun setupControls() {
@@ -161,19 +262,22 @@ class MainActivity : AppCompatActivity() {
         spResolution.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, resLabels)
         val savedW = PrefsManager.getWidth(this)
         val savedH = PrefsManager.getHeight(this)
-        val resIdx = resolutionOptions.indexOfFirst { it.first == savedW && it.second == savedH }.coerceAtLeast(0)
-        spResolution.setSelection(resIdx)
+        spResolution.setSelection(nearestResolutionIndex(resolutionOptions, savedW, savedH))
 
         val fpsLabels = fpsOptions.map { "$it FPS" }
         spFps.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, fpsLabels)
         val savedFps = PrefsManager.getFps(this)
-        val fpsIdx = fpsOptions.indexOf(savedFps).coerceAtLeast(1)
-        spFps.setSelection(fpsIdx)
+        // Debe mostrar exactamente el valor guardado (antes 15 FPS se mostraba como 24 FPS)
+        val fpsIdx = fpsOptions.indexOf(savedFps).let { if (it >= 0) it else fpsOptions.indexOf(PrefsManager.DEFAULT_FPS) }
+        spFps.setSelection(fpsIdx.coerceAtLeast(0))
 
         spIso.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, isoOptions)
         val savedIso = PrefsManager.getIso(this)
         val isoIdx = isoOptions.indexOf(savedIso).coerceAtLeast(0)
         spIso.setSelection(isoIdx)
+
+        cbAutoBrightness.isChecked = PrefsManager.isAutoBrightness(this)
+        updateRotationLabel()
 
         // 1. ISO Manual
         cbManualIso.isChecked = PrefsManager.isManualIsoEnabled(this)
@@ -282,66 +386,102 @@ class MainActivity : AppCompatActivity() {
         return (ratio * maxSteps).toInt().coerceIn(0, maxSteps)
     }
 
+    /** Índice de la resolución guardada; si no está en la lista, la más parecida (igual que el servicio). */
+    private fun nearestResolutionIndex(list: List<Pair<Int, Int>>, w: Int, h: Int): Int {
+        if (list.isEmpty()) return 0
+        val exact = list.indexOfFirst { it.first == w && it.second == h }
+        if (exact >= 0) return exact
+        var best = 0
+        var bestDiff = Int.MAX_VALUE
+        for ((i, r) in list.withIndex()) {
+            val diff = kotlin.math.abs(r.first - w) + kotlin.math.abs(r.second - h)
+            if (diff < bestDiff) {
+                bestDiff = diff
+                best = i
+            }
+        }
+        return best
+    }
+
+    private fun updateRotationLabel() {
+        tvRotationLabel.text = "Giro del video: ${PrefsManager.getRotation(this)}° (horario)"
+    }
+
+    /**
+     * Actualiza las listas y rangos con los datos reales de la cámara. Solo se reconstruye lo que
+     * realmente cambió (así no se pierde lo que el usuario está editando al volver a la pantalla);
+     * cuando llegan por primera vez los rangos reales se repone el valor guardado.
+     */
     private fun refreshHardwareLists() {
         val hwSizes = CameraRecorderService.supportedSizesCache.get()
         if (!hwSizes.isNullOrEmpty()) {
             val filtered = hwSizes.filter { it.first >= 320 }.distinct()
-            if (filtered.isNotEmpty()) {
+            if (filtered.isNotEmpty() && filtered != resolutionOptions) {
+                val pending = resolutionOptions.getOrNull(spResolution.selectedItemPosition)
+                    ?: Pair(PrefsManager.getWidth(this), PrefsManager.getHeight(this))
                 resolutionOptions = filtered
                 val labels = resolutionOptions.map { "${it.first}x${it.second}" }
                 spResolution.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
-                val savedW = PrefsManager.getWidth(this)
-                val savedH = PrefsManager.getHeight(this)
-                val idx = resolutionOptions.indexOfFirst { it.first == savedW && it.second == savedH }.coerceAtLeast(0)
-                spResolution.setSelection(idx)
+                spResolution.setSelection(nearestResolutionIndex(resolutionOptions, pending.first, pending.second))
             }
         }
 
         val hwIso = CameraRecorderService.supportedIsoCache.get()
-        if (!hwIso.isNullOrEmpty()) {
+        if (!hwIso.isNullOrEmpty() && hwIso != isoOptions) {
+            val pending = isoOptions.getOrNull(spIso.selectedItemPosition) ?: PrefsManager.getIso(this)
             isoOptions = hwIso
             spIso.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, isoOptions)
-            val savedIso = PrefsManager.getIso(this)
-            val idx = isoOptions.indexOf(savedIso).coerceAtLeast(0)
-            spIso.setSelection(idx)
+            spIso.setSelection(isoOptions.indexOf(pending).coerceAtLeast(0))
         }
 
         val isoRange = CameraRecorderService.isoRangeCache.get()
-        if (isoRange != null && isoRange.second > isoRange.first) {
+        if (isoRange != null && isoRange.second > isoRange.first &&
+            (isoRange.first != minIso || isoRange.second != maxIso)
+        ) {
+            val current = PrefsManager.getManualIsoValue(this)
             minIso = isoRange.first
             maxIso = isoRange.second
-            val savedIsoVal = PrefsManager.getManualIsoValue(this).coerceIn(minIso, maxIso)
+            val isoVal = current.coerceIn(minIso, maxIso)
             sbManualIso.max = (maxIso - minIso).coerceAtLeast(1)
-            sbManualIso.progress = savedIsoVal - minIso
-            tvManualIsoLabel.text = "ISO Manual: $savedIsoVal (Rango $minIso-$maxIso)"
+            sbManualIso.progress = isoVal - minIso
+            tvManualIsoLabel.text = "ISO Manual: $isoVal (Rango $minIso-$maxIso)"
         }
 
         val expMsRange = CameraRecorderService.exposureMsRangeCache.get()
-        if (expMsRange != null && expMsRange.second > expMsRange.first) {
+        if (expMsRange != null && expMsRange.second > expMsRange.first &&
+            (expMsRange.first != minExpMs || expMsRange.second != maxExpMs)
+        ) {
+            val current = PrefsManager.getManualExposureMs(this)
             minExpMs = expMsRange.first
             maxExpMs = expMsRange.second
-            val savedExpMs = PrefsManager.getManualExposureMs(this).coerceIn(minExpMs, maxExpMs)
-            sbManualExposure.progress = msToProgress(savedExpMs, minExpMs, maxExpMs, 2000)
-            tvManualExposureLabel.text = "Exposición: ${String.format("%.2f", savedExpMs)} ms"
+            val expMs = current.coerceIn(minExpMs, maxExpMs)
+            sbManualExposure.progress = msToProgress(expMs, minExpMs, maxExpMs, 2000)
+            tvManualExposureLabel.text = "Exposición: ${String.format("%.2f", expMs)} ms"
         }
 
         val fdMsRange = CameraRecorderService.frameDurationMsRangeCache.get()
-        if (fdMsRange != null && fdMsRange.second > fdMsRange.first) {
+        if (fdMsRange != null && fdMsRange.second > fdMsRange.first &&
+            (fdMsRange.first != minFdMs || fdMsRange.second != maxFdMs)
+        ) {
+            val current = PrefsManager.getManualFrameDurationMs(this)
             minFdMs = fdMsRange.first
             maxFdMs = fdMsRange.second
-            val savedFdMs = PrefsManager.getManualFrameDurationMs(this).coerceIn(minFdMs, maxFdMs)
-            sbManualFrameDuration.progress = msToProgress(savedFdMs, minFdMs, maxFdMs, 5000)
-            updateFrameDurationLabel(savedFdMs)
+            val fdMs = current.coerceIn(minFdMs, maxFdMs)
+            sbManualFrameDuration.progress = msToProgress(fdMs, minFdMs, maxFdMs, 5000)
+            updateFrameDurationLabel(fdMs)
         }
 
         val expRange = CameraRecorderService.exposureRangeCache.get()
-        if (expRange != null && expRange.second > expRange.first) {
+        if (expRange != null && expRange.second > expRange.first &&
+            (expRange.first != minExp || expRange.second != maxExp)
+        ) {
+            val current = PrefsManager.getExposureStep(this)
             minExp = expRange.first
             maxExp = expRange.second
-            val savedExp = PrefsManager.getExposureStep(this).coerceIn(minExp, maxExp)
+            val ev = current.coerceIn(minExp, maxExp)
             sbExposure.max = maxExp - minExp
-            sbExposure.progress = savedExp - minExp
-            tvExposureLabel.text = "Apertura / Compensación EV: $savedExp"
+            sbExposure.progress = ev - minExp
+            tvExposureLabel.text = "Apertura / Compensación EV: $ev"
         }
     }
 
@@ -389,7 +529,8 @@ class MainActivity : AppCompatActivity() {
             manualExpOn,
             manualExpMs,
             manualFdOn,
-            manualFdMs
+            manualFdMs,
+            cbAutoBrightness.isChecked
         )
     }
 
