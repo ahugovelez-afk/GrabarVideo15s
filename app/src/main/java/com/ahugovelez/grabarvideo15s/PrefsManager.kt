@@ -54,6 +54,25 @@ object PrefsManager {
     fun getQualityPercent(context: Context): Int =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt("quality_percent", DEFAULT_QUALITY_PERCENT)
 
+    // Giro del video en grados horarios: 0, 90, 180 o 270
+    fun getRotation(context: Context): Int {
+        val r = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt("rotation", 0)
+        return when (r) {
+            90, 180, 270 -> r
+            else -> 0
+        }
+    }
+
+    fun setRotation(context: Context, degrees: Int) {
+        val normalized = ((degrees % 360) + 360) % 360
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt("rotation", normalized).apply()
+    }
+
+    // Brillo automático día/noche (sube de noche, baja de día)
+    fun isAutoBrightness(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("auto_brightness", true)
+
     fun isServiceEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("service_enabled", true)
 
@@ -75,7 +94,8 @@ object PrefsManager {
         manualExposureEnabled: Boolean,
         manualExposureMs: Float,
         manualFrameDurationEnabled: Boolean,
-        manualFrameDurationMs: Float
+        manualFrameDurationMs: Float,
+        autoBrightness: Boolean
     ) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putInt("width", width)
@@ -90,6 +110,7 @@ object PrefsManager {
             .putFloat("manual_exposure_ms", manualExposureMs)
             .putBoolean("manual_frame_duration_enabled", manualFrameDurationEnabled)
             .putFloat("manual_frame_duration_ms", manualFrameDurationMs)
+            .putBoolean("auto_brightness", autoBrightness)
             .apply()
     }
 
