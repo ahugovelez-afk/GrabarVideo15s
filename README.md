@@ -32,6 +32,22 @@ Qué se cambió para lograrlo:
 Si querés más calidad o menos peso, ajustá el slider **Calidad** en la app y tocá *Guardar y aplicar cambios*;
 la etiqueta muestra el tamaño estimado por video.
 
+## Novedades de la versión 1.2
+
+- **Brillo automático día/noche** (casilla activada por defecto): la app mide el brillo de la imagen cada segundo y
+  corrige la exposición poco a poco. De noche **se ilumina** (sube la compensación de exposición y se permite que la
+  cámara baje los FPS para captar más luz); al amanecer **se oscurece** otra vez para no quemar la imagen.
+  La pantalla muestra el brillo medido y el EV aplicado. Si activás ISO / exposición manual, este control se desactiva.
+- **FPS guardados**: el selector de FPS ahora muestra siempre el valor guardado, también tras reiniciar la app
+  (antes 15 FPS se mostraba como 24 FPS). Además, volver a la pantalla ya no pisa lo que estabas editando.
+- **Vista previa en tiempo real** fija arriba de todo, con los ajustes desplazables debajo (~8 imágenes por segundo
+  mientras la app está abierta; no consume recursos extra con la app cerrada).
+- **Giro del video**: botón **GIRAR 90°**; cada toque suma 90° (0 → 90 → 180 → 270 → 0), se guarda y se aplica al
+  instante. Si grabás con el teléfono parado y el video sale girado a la izquierda, tocá **una vez** (90° horario).
+  La vista previa, el servidor HTTP y los videos salen ya girados.
+  El giro se hace **dentro del mismo paso de conversión que ya existía** (no agrega una pasada extra), con
+  bloques de 32x32 para aprovechar el caché. Con 0° el costo es idéntico al anterior.
+
 ## Correcciones incluidas
 
 - El audio podía quedar fuera del archivo si el codificador de video arrancaba antes que el de audio. Ahora el MP4
