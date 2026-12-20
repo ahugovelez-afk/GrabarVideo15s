@@ -39,6 +39,7 @@ class SeamlessMp4Segmenter(
     private val height: Int,
     private val fps: Int,
     private val videoBitrate: Int,
+    private val rotationDegrees: Int = 0,
     private val onSegmentCompleted: (File) -> Unit,
     private val onStatsUpdated: (segmentsCount: Int, currentFileName: String) -> Unit
 ) {
@@ -49,11 +50,28 @@ class SeamlessMp4Segmenter(
         private const val AUDIO_SAMPLE_RATE = 44100
         private const val KEY_FRAME_INTERVAL_SEC = 2
         private const val AUDIO_WAIT_TIMEOUT_NS = 1_500_000_000L
-        private const val JPEG_INTERVAL_MS = 250L
+        private const val JPEG_INTERVAL_FAST_MS = 125L  // app abierta: vista previa fluida (~8 fps)
+        private const val JPEG_INTERVAL_SLOW_MS = 250L  // app cerrada: solo servidor HTTP
+        private const val LUMA_INTERVAL_MS = 250L
+
+        private const val TILE = 32 // lado del bloque para girar 90/270 sin fallos de caché
+
+        private const val MODE_I420 = 0
+        private const val MODE_NV12 = 1
+        private const val MODE_NV21 = 2
     }
 
     private val safeFps = fps.coerceIn(5, 60)
     private val frameIntervalUs = 1_000_000L / safeFps
+
+    // Giro horario en múltiplos de 90°. Con 90/270 el video sale con ancho y alto intercambiados.
+    private val rotation = (((rotationDegrees / 90) % 4) + 4) % 4 * 90
+    private val outWidth = if (rotation == 90 || rotation == 270) height else width
+    private val outHeight = if (rotation == 90 || rotation == 270) width else height
+
+    /** Brillo medio (0..255) del último cuadro analizado, o -1 si aún no hay datos. */
+    @Volatile var latestMeanLuma: Int = -1
+        private set
 
     private val isRunning = AtomicBoolean(false)
     private var videoEncoder: MediaCodec? = null
@@ -92,7 +110,8 @@ class SeamlessMp4Segmenter(
     private val latestJpegLock = Object()
     private var latestJpeg: ByteArray? = null
     private var lastJpegEncodeMs = 0L
-    private val jpegRect = Rect(0, 0, width, height)
+    private var lastLumaMs = 0L
+    private val jpegRect = Rect(0, 0, outWidth, outHeight)
     private val jpegStream = ByteArrayOutputStream(65536)
 
     private val fileNameFormatter = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
@@ -193,7 +212,7 @@ class SeamlessMp4Segmenter(
                     else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
                 }
 
-                val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+                val format = MediaFormat.createVideoFormat(mime, outWidth, outHeight).apply {
                     setInteger(MediaFormat.KEY_BIT_RATE, videoBitrate)
                     setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_FRAME_INTERVAL_SEC)
@@ -434,7 +453,7 @@ class SeamlessMp4Segmenter(
 
     private fun startVideoEncoderThread() {
         val localWorkYuv = ByteArray(width * height * 3 / 2)
-        val nv21ForJpeg = ByteArray(width * height * 3 / 2)
+        val nv21ForJpeg = ByteArray(outWidth * outHeight * 3 / 2)
 
         encoderThread = Thread({
             var nextDueUs = -1L
@@ -458,15 +477,27 @@ class SeamlessMp4Segmenter(
                 if (!gotFrame || !isRunning.get()) continue
 
                 val ptsUs = (System.nanoTime() - baseNanoTime) / 1000L
-
-                // Vista previa JPEG para el servidor HTTP (independiente del límite de FPS)
                 val nowMs = System.currentTimeMillis()
-                if (nowMs - lastJpegEncodeMs >= JPEG_INTERVAL_MS) {
+
+                // Brillo medio para el control automático día/noche (muestreo muy liviano)
+                if (nowMs - lastLumaMs >= LUMA_INTERVAL_MS) {
+                    lastLumaMs = nowMs
+                    latestMeanLuma = computeMeanLuma(localWorkYuv)
+                }
+
+                // Vista previa JPEG (app + servidor HTTP), ya con el giro aplicado.
+                // Más fluida mientras la app está abierta; independiente del límite de FPS del video.
+                val jpegInterval = if (CameraRecorderService.previewActive.get()) {
+                    JPEG_INTERVAL_FAST_MS
+                } else {
+                    JPEG_INTERVAL_SLOW_MS
+                }
+                if (nowMs - lastJpegEncodeMs >= jpegInterval) {
                     lastJpegEncodeMs = nowMs
                     try {
-                        packI420ToNv21(localWorkYuv, nv21ForJpeg, width, height)
+                        packRotated(localWorkYuv, nv21ForJpeg, MODE_NV21)
                         jpegStream.reset()
-                        val yuvImg = YuvImage(nv21ForJpeg, ImageFormat.NV21, width, height, null)
+                        val yuvImg = YuvImage(nv21ForJpeg, ImageFormat.NV21, outWidth, outHeight, null)
                         if (yuvImg.compressToJpeg(jpegRect, 70, jpegStream)) {
                             val bytes = jpegStream.toByteArray()
                             synchronized(latestJpegLock) {
@@ -485,7 +516,10 @@ class SeamlessMp4Segmenter(
                     nextDueUs + frameIntervalUs
                 }
 
-                packI420ToEncoderYuv(localWorkYuv, encoderInputYuv, width, height, colorFormat)
+                // Giro + conversión al formato del codificador en UNA sola pasada
+                val isSemiPlanar =
+                    colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                packRotated(localWorkYuv, encoderInputYuv, if (isSemiPlanar) MODE_NV12 else MODE_I420)
 
                 val encoder = videoEncoder
                 if (isRunning.get() && encoder != null) {
@@ -523,49 +557,125 @@ class SeamlessMp4Segmenter(
         }
     }
 
-    private fun packI420ToEncoderYuv(
-        i420: ByteArray,
-        dst: ByteArray,
-        w: Int,
-        h: Int,
-        targetColorFormat: Int
-    ) {
-        val frameSize = w * h
-        val uvCount = frameSize / 4
-        val uStart = frameSize
-        val vStart = frameSize + uvCount
-
-        System.arraycopy(i420, 0, dst, 0, frameSize)
-
-        val isSemiPlanar = targetColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
-        if (!isSemiPlanar) {
-            val copyLen = minOf(uvCount * 2, i420.size - frameSize, dst.size - frameSize)
-            if (copyLen > 0) {
-                System.arraycopy(i420, frameSize, dst, frameSize, copyLen)
+    /** Brillo medio (0..255) muestreando 1 de cada 16 píxeles del plano Y. */
+    private fun computeMeanLuma(i420: ByteArray): Int {
+        var sum = 0L
+        var count = 0
+        var row = 0
+        while (row < height) {
+            var idx = row * width
+            var col = 0
+            while (col < width) {
+                sum += (i420[idx].toInt() and 0xFF)
+                idx += 4
+                col += 4
+                count++
             }
-            return
+            row += 4
         }
+        return if (count > 0) (sum / count).toInt() else -1
+    }
 
-        var outUv = frameSize
-        for (idx in 0 until uvCount) {
-            if (outUv + 1 >= dst.size) break
-            dst[outUv++] = i420[uStart + idx]
-            dst[outUv++] = i420[vStart + idx]
+    /**
+     * Gira (según 'rotation') y convierte el cuadro I420 de origen al formato de salida en una sola pasada:
+     *  MODE_I420 = Y + U + V planos, MODE_NV12 = Y + UVUV, MODE_NV21 = Y + VUVU.
+     */
+    private fun packRotated(src: ByteArray, dst: ByteArray, mode: Int) {
+        val frameSize = width * height
+        val cw = width / 2
+        val ch = height / 2
+        val chromaSize = cw * ch
+
+        rotatePlane(src, 0, width, height, dst, 0, 1)
+        when (mode) {
+            MODE_I420 -> {
+                rotatePlane(src, frameSize, cw, ch, dst, frameSize, 1)
+                rotatePlane(src, frameSize + chromaSize, cw, ch, dst, frameSize + chromaSize, 1)
+            }
+            MODE_NV12 -> {
+                rotatePlane(src, frameSize, cw, ch, dst, frameSize, 2)
+                rotatePlane(src, frameSize + chromaSize, cw, ch, dst, frameSize + 1, 2)
+            }
+            else -> { // MODE_NV21
+                rotatePlane(src, frameSize, cw, ch, dst, frameSize + 1, 2)
+                rotatePlane(src, frameSize + chromaSize, cw, ch, dst, frameSize, 2)
+            }
         }
     }
 
-    private fun packI420ToNv21(i420: ByteArray, nv21: ByteArray, w: Int, h: Int) {
-        val frameSize = w * h
-        val uvCount = frameSize / 4
-        val uStart = frameSize
-        val vStart = frameSize + uvCount
-
-        System.arraycopy(i420, 0, nv21, 0, frameSize)
-        var outUv = frameSize
-        for (idx in 0 until uvCount) {
-            if (outUv + 1 >= nv21.size) break
-            nv21[outUv++] = i420[vStart + idx]
-            nv21[outUv++] = i420[uStart + idx]
+    /**
+     * Gira un plano de sw x sh bytes y lo escribe en 'dst' desde 'dstOff' con paso 'step'
+     * (1 = plano compacto, 2 = intercalado). Con 0° y paso 1 es una copia directa (sin costo extra);
+     * 180° es un recorrido secuencial; 90°/270° se hacen por bloques de 32x32 (amigable con el caché).
+     */
+    private fun rotatePlane(
+        src: ByteArray, srcOff: Int, sw: Int, sh: Int,
+        dst: ByteArray, dstOff: Int, step: Int
+    ) {
+        val n = sw * sh
+        when (rotation) {
+            90 -> { // horario: salida de sh columnas x sw filas. Por bloques para aprovechar el caché
+                val outRowBytes = sh * step
+                var cb = 0
+                while (cb < sh) {
+                    val cEnd = minOf(cb + TILE, sh)
+                    var rb = 0
+                    while (rb < sw) {
+                        val rEnd = minOf(rb + TILE, sw)
+                        for (c in cb until cEnd) {
+                            val sBase = srcOff + (sh - 1 - c) * sw
+                            var d = dstOff + c * step + rb * outRowBytes
+                            for (r in rb until rEnd) {
+                                dst[d] = src[sBase + r]
+                                d += outRowBytes
+                            }
+                        }
+                        rb = rEnd
+                    }
+                    cb = cEnd
+                }
+            }
+            180 -> {
+                var d = dstOff
+                var s = srcOff + n - 1
+                for (i in 0 until n) {
+                    dst[d] = src[s]
+                    d += step
+                    s--
+                }
+            }
+            270 -> { // antihorario: salida de sh columnas x sw filas. Por bloques para aprovechar el caché
+                val outRowBytes = sh * step
+                var cb = 0
+                while (cb < sh) {
+                    val cEnd = minOf(cb + TILE, sh)
+                    var rb = 0
+                    while (rb < sw) {
+                        val rEnd = minOf(rb + TILE, sw)
+                        for (c in cb until cEnd) {
+                            val sBase = srcOff + c * sw + (sw - 1)
+                            var d = dstOff + c * step + rb * outRowBytes
+                            for (r in rb until rEnd) {
+                                dst[d] = src[sBase - r]
+                                d += outRowBytes
+                            }
+                        }
+                        rb = rEnd
+                    }
+                    cb = cEnd
+                }
+            }
+            else -> {
+                if (step == 1) {
+                    System.arraycopy(src, srcOff, dst, dstOff, n)
+                } else {
+                    var d = dstOff
+                    for (i in 0 until n) {
+                        dst[d] = src[srcOff + i]
+                        d += step
+                    }
+                }
+            }
         }
     }
 
