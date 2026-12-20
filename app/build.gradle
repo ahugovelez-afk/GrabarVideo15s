@@ -11,8 +11,8 @@ android {
         applicationId "com.ahugovelez.grabarvideo15s"
         minSdk 21
         targetSdk 28
-        versionCode 2
-        versionName "1.1"
+        versionCode 3
+        versionName "1.2"
     }
 
     // Firma fija (keystore incluido en el repo) para que cada APK que genere GitHub Actions
