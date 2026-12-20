@@ -1,9 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#141419"
-    android:fillViewport="true">
+    android:orientation="vertical">
+
+    <!-- Vista previa en tiempo real (fija arriba de todo) -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="240dp"
+        android:background="#000000">
+
+        <ImageView
+            android:id="@+id/ivPreview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="Vista previa de la cámara"
+            android:scaleType="fitCenter" />
+
+        <TextView
+            android:id="@+id/tvPreviewHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:padding="16dp"
+            android:text="Sin vista previa\n(esperando a la cámara...)"
+            android:textColor="#888899"
+            android:textSize="14sp" />
+    </FrameLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -116,6 +147,24 @@
                 android:background="#2A2A35" />
 
             <TextView
+                android:id="@+id/tvRotationLabel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Giro del video: 0°"
+                android:textColor="#CCCCCC"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnRotate"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:backgroundTint="#33333D"
+                android:text="GIRAR 90° ↻ (cada toque suma 90°)"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+
+            <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -128,6 +177,16 @@
                 android:layout_width="match_parent"
                 android:layout_height="42dp"
                 android:background="#2A2A35" />
+
+            <CheckBox
+                android:id="@+id/cbAutoBrightness"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:checked="true"
+                android:text="Brillo automático día/noche (se ilumina de noche y se oscurece de día)"
+                android:textColor="#4CE0B3"
+                android:textSize="13sp" />
 
             <!-- 1. Sensibilidad ISO Manual -->
             <CheckBox
@@ -268,4 +327,5 @@ Endpoints HTTP: /shot.jpg | /video (MJPEG) | /"
             android:textSize="11sp" />
 
     </LinearLayout>
-</ScrollView>
+    </ScrollView>
+</LinearLayout>
