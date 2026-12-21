@@ -40,6 +40,9 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         private const val NOTIFICATION_ID = 202
         private const val MS_TO_NS = 1_000_000L
 
+        // ISO que se fija "sí o sí" de noche. Se limita al máximo real del sensor (en tu Moto E6 Play: 6400).
+        private const val NIGHT_ISO_TARGET = 6400
+
         val isRunning = AtomicReference(false)
         val currentStatusText = AtomicReference("Detenido")
         val currentIpUrl = AtomicReference("http://0.0.0.0:$HTTP_PORT/shot.jpg")
@@ -118,6 +121,8 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     private var aeCompMin = 0
     private var aeCompMax = 0
     private var userEv = 0
+    private var nightCapable = false
+    private val nightDetector = NightModeDetector()
     private val autoTick = object : Runnable {
         override fun run() {
             try {
@@ -398,6 +403,8 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
                         aeCompMax = compRange.upper
                         userEv = evStep.coerceIn(compRange.lower, compRange.upper)
                         adaptiveWanted = true
+                        // Solo se puede fijar el ISO a mano si el sensor soporta control manual
+                        nightCapable = supportsManual
                     }
                 }
             }
@@ -687,6 +694,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     private fun startAutoBrightness() {
         mainHandler.removeCallbacks(autoTick)
         autoController = AutoBrightnessController().also { it.reset() }
+        nightDetector.reset()
         autoEnabled = true
         autoBrightnessInfo.set("Brillo auto: midiendo...")
         mainHandler.postDelayed(autoTick, 2000L)
@@ -695,6 +703,8 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     private fun stopAutoBrightness() {
         autoEnabled = false
         mainHandler.removeCallbacks(autoTick)
+        nightDetector.reset()
+        nightCapable = false
         autoController = null
         autoBrightnessInfo.set("")
     }
@@ -704,10 +714,67 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         val luma = segmenter?.latestMeanLuma ?: -1
         if (luma < 0) return
 
+        // MODO NOCHE: ISO fijo en el máximo. Solo se vigila si ya amaneció.
+        if (nightDetector.isNight) {
+            if (nightDetector.update(luma, true)) {
+                exitNightMode()
+            } else {
+                autoBrightnessInfo.set("NOCHE: ISO ${nightIso()} fijo (máx.), luma $luma/255")
+            }
+            return
+        }
+
+        // MODO DÍA/AUTO: corrección de EV según el brillo medido
         val changed = ctl.update(luma, aeCompMin - userEv, aeCompMax - userEv)
         val ev = (userEv + ctl.offset).coerceIn(aeCompMin, aeCompMax)
         autoBrightnessInfo.set("Brillo auto: luma $luma/255, EV ${if (ev > 0) "+" else ""}$ev")
         if (changed) applyExposureCompensation(ev)
+
+        // Si el EV ya llegó a su tope y la imagen sigue oscura -> es de noche: ISO al máximo
+        if (nightCapable && nightDetector.update(luma, ev >= aeCompMax)) {
+            enterNightMode()
+        }
+    }
+
+    private fun nightIso(): Int = NIGHT_ISO_TARGET.coerceIn(minIsoHw, maxIsoHw)
+
+    /** Pasa a exposición manual con el ISO al máximo (la cámara deja de elegir el ISO por su cuenta). */
+    private fun enterNightMode() {
+        val builder = repeatingBuilder
+        val session = captureSession
+        if (builder == null || session == null) {
+            nightDetector.reset()
+            return
+        }
+        // Tiempo de exposición = duración de un cuadro a los FPS elegidos (más luz bajando los FPS)
+        val fps = PrefsManager.getFps(this).coerceAtLeast(5)
+        val exposureNs = (1_000_000_000L / fps).coerceIn(minExposureNs, maxExposureNs)
+        val frameNs = (exposureNs + 500_000L).coerceAtMost(maxFrameDurationNs)
+
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, nightIso())
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, minOf(exposureNs, frameNs))
+        builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameNs)
+        try {
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+            autoBrightnessInfo.set("NOCHE: ISO ${nightIso()} fijo (máx.)")
+        } catch (_: Exception) {
+            nightDetector.reset()
+        }
+    }
+
+    /** Vuelve al modo automático normal (AE encendido) cuando amanece. */
+    private fun exitNightMode() {
+        autoController?.reset()
+        val builder = repeatingBuilder
+        val session = captureSession
+        if (builder == null || session == null) return
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, userEv)
+        try {
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+        } catch (_: Exception) {
+        }
     }
 
     private fun applyExposureCompensation(ev: Int) {
