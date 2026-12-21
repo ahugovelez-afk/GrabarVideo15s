@@ -48,6 +48,15 @@ la etiqueta muestra el tamaño estimado por video.
   El giro se hace **dentro del mismo paso de conversión que ya existía** (no agrega una pasada extra), con
   bloques de 32x32 para aprovechar el caché. Con 0° el costo es idéntico al anterior.
 
+## Novedades de la versión 1.3
+
+- **Modo noche con ISO fijo al máximo**: cuando el brillo automático ya llegó al tope de compensación y la
+  imagen sigue oscura durante 3 s, la app pasa a exposición manual con el **ISO al máximo del sensor (6400 en el
+  Moto E6 Play)** y el tiempo de exposición de un cuadro a los FPS elegidos (bajá los FPS para más luz).
+  Al amanecer (imagen clara con el ISO al máximo durante 2 s) vuelve al modo automático. La pantalla muestra
+  "NOCHE: ISO 6400 fijo". Requiere sensor con control manual (Camera2); en el respaldo Camera1 no se aplica.
+  Para otro ISO nocturno, cambiar `NIGHT_ISO_TARGET` en `CameraRecorderService.kt`.
+
 ## Correcciones incluidas
 
 - El audio podía quedar fuera del archivo si el codificador de video arrancaba antes que el de audio. Ahora el MP4
