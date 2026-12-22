@@ -582,6 +582,9 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
             fps = PrefsManager.getFps(this),
             videoBitrate = bitrate,
             rotationDegrees = rotationDeg,
+            timestampEnabled = PrefsManager.isTimestampEnabled(this),
+            timestampAlignRight = PrefsManager.getTimestampAlign(this) == 1,
+            timestampScale = PrefsManager.getTimestampSize(this),
             onSegmentCompleted = { _ -> },
             onStatsUpdated = { count, info ->
                 segmentsRecorded = count
