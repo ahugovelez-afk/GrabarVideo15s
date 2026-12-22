@@ -35,6 +35,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPreviewHint: TextView
     private lateinit var tvRotationLabel: TextView
     private lateinit var cbAutoBrightness: CheckBox
+    private lateinit var cbTimestamp: CheckBox
+    private lateinit var spTsAlign: Spinner
+    private lateinit var spTsSize: Spinner
 
     private lateinit var tvIpUrl: TextView
     private lateinit var tvStatus: TextView
@@ -169,6 +172,9 @@ class MainActivity : AppCompatActivity() {
         tvPreviewHint = findViewById(R.id.tvPreviewHint)
         tvRotationLabel = findViewById(R.id.tvRotationLabel)
         cbAutoBrightness = findViewById(R.id.cbAutoBrightness)
+        cbTimestamp = findViewById(R.id.cbTimestamp)
+        spTsAlign = findViewById(R.id.spTsAlign)
+        spTsSize = findViewById(R.id.spTsSize)
         val btnRotate: Button = findViewById(R.id.btnRotate)
 
         tvIpUrl = findViewById(R.id.tvIpUrl)
@@ -278,6 +284,18 @@ class MainActivity : AppCompatActivity() {
 
         cbAutoBrightness.isChecked = PrefsManager.isAutoBrightness(this)
         updateRotationLabel()
+
+        // Fecha y hora en el video
+        cbTimestamp.isChecked = PrefsManager.isTimestampEnabled(this)
+        spTsAlign.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, listOf("Izquierda", "Derecha")
+        )
+        spTsAlign.setSelection(PrefsManager.getTimestampAlign(this))
+        spTsSize.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf("1 - Muy pequeña", "2 - Pequeña", "3 - Mediana", "4 - Grande", "5 - Muy grande", "6 - Enorme")
+        )
+        spTsSize.setSelection(PrefsManager.getTimestampSize(this) - 1)
 
         // 1. ISO Manual
         cbManualIso.isChecked = PrefsManager.isManualIsoEnabled(this)
@@ -515,6 +533,13 @@ class MainActivity : AppCompatActivity() {
 
         val chosenEv = minExp + sbExposure.progress
         val chosenQuality = sbQuality.progress.coerceAtLeast(1)
+
+        PrefsManager.saveTimestamp(
+            this,
+            cbTimestamp.isChecked,
+            spTsAlign.selectedItemPosition,
+            spTsSize.selectedItemPosition + 1
+        )
 
         PrefsManager.saveSettings(
             this,
