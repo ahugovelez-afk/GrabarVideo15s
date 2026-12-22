@@ -40,6 +40,9 @@ class SeamlessMp4Segmenter(
     private val fps: Int,
     private val videoBitrate: Int,
     private val rotationDegrees: Int = 0,
+    private val timestampEnabled: Boolean = false,
+    private val timestampAlignRight: Boolean = false,
+    private val timestampScale: Int = PrefsManager.DEFAULT_TIMESTAMP_SIZE,
     private val onSegmentCompleted: (File) -> Unit,
     private val onStatsUpdated: (segmentsCount: Int, currentFileName: String) -> Unit
 ) {
@@ -68,6 +71,10 @@ class SeamlessMp4Segmenter(
     private val rotation = (((rotationDegrees / 90) % 4) + 4) % 4 * 90
     private val outWidth = if (rotation == 90 || rotation == 270) height else width
     private val outHeight = if (rotation == 90 || rotation == 270) width else height
+
+    // Fecha y hora dibujada directamente en el plano de brillo (sin Canvas, sin costo apreciable)
+    private val timestampOverlay: TimestampOverlay? =
+        if (timestampEnabled) TimestampOverlay(outWidth, outHeight, timestampScale, timestampAlignRight) else null
 
     /** Brillo medio (0..255) del último cuadro analizado, o -1 si aún no hay datos. */
     @Volatile var latestMeanLuma: Int = -1
@@ -496,6 +503,7 @@ class SeamlessMp4Segmenter(
                     lastJpegEncodeMs = nowMs
                     try {
                         packRotated(localWorkYuv, nv21ForJpeg, MODE_NV21)
+                        timestampOverlay?.draw(nv21ForJpeg, nowMs)
                         jpegStream.reset()
                         val yuvImg = YuvImage(nv21ForJpeg, ImageFormat.NV21, outWidth, outHeight, null)
                         if (yuvImg.compressToJpeg(jpegRect, 70, jpegStream)) {
@@ -520,6 +528,7 @@ class SeamlessMp4Segmenter(
                 val isSemiPlanar =
                     colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
                 packRotated(localWorkYuv, encoderInputYuv, if (isSemiPlanar) MODE_NV12 else MODE_I420)
+                timestampOverlay?.draw(encoderInputYuv, nowMs)
 
                 val encoder = videoEncoder
                 if (isRunning.get() && encoder != null) {
