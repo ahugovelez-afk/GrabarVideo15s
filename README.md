@@ -48,6 +48,17 @@ la etiqueta muestra el tamaño estimado por video.
   El giro se hace **dentro del mismo paso de conversión que ya existía** (no agrega una pasada extra), con
   bloques de 32x32 para aprovechar el caché. Con 0° el costo es idéntico al anterior.
 
+## Novedades de la versión 1.4
+
+- **Fecha y hora dentro del video** (`AAAA-MM-DD HH:MM:SS`), siempre en la parte de **arriba**. Se configura en la app:
+  casilla para activarla, **alineación Izquierda/Derecha** y **tamaño de la fuente** (1 a 6). Se aplica con
+  *GUARDAR Y APLICAR CAMBIOS*. También aparece en la vista previa y en el stream HTTP.
+  - Sin Canvas ni Bitmap: se escribe directo en el plano de brillo del cuadro, con borde negro para leerse sobre
+    cualquier fondo. El texto se genera 1 vez por segundo y por cuadro solo se copian unos miles de bytes
+    (medido: menos de 10 microsegundos por cuadro), así que no resta fluidez.
+  - Sale siempre derecho con cualquier giro de 0°, 90°, 180° o 270°.
+  - Si el tamaño elegido no entra en el ancho del video, se reduce solo (por ejemplo, tamaño 6 en 640 px).
+
 ## Novedades de la versión 1.3
 
 - **Modo noche con ISO fijo al máximo**: cuando el brillo automático ya llegó al tope de compensación y la
