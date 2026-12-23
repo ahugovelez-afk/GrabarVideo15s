@@ -66,6 +66,9 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         // Texto informativo del control de brillo automático
         val autoBrightnessInfo = AtomicReference("")
 
+        // Micrófono que se está usando realmente (teléfono, auricular, USB...)
+        val audioInputInfo = AtomicReference("")
+
         fun startService(context: Context) {
             PrefsManager.setServiceEnabled(context, true)
             val intent = Intent(context, CameraRecorderService::class.java)
@@ -576,12 +579,14 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         rotationDeg = PrefsManager.getRotation(this)
 
         segmenter = SeamlessMp4Segmenter(
+            context = applicationContext,
             outputDir = outDir,
             width = actualWidth,
             height = actualHeight,
             fps = PrefsManager.getFps(this),
             videoBitrate = bitrate,
             rotationDegrees = rotationDeg,
+            audioInputMode = PrefsManager.getAudioInput(this),
             timestampEnabled = PrefsManager.isTimestampEnabled(this),
             timestampAlignRight = PrefsManager.getTimestampAlign(this) == 1,
             timestampScale = PrefsManager.getTimestampSize(this),
