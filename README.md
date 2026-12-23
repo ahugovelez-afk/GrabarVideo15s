@@ -48,6 +48,19 @@ la etiqueta muestra el tamaño estimado por video.
   El giro se hace **dentro del mismo paso de conversión que ya existía** (no agrega una pasada extra), con
   bloques de 32x32 para aprovechar el caché. Con 0° el costo es idéntico al anterior.
 
+## Novedades de la versión 1.5
+
+- **Selector de micrófono** (sección "Micrófono de grabación"):
+  - **Automático** (por defecto): usa el auricular con micrófono si está conectado; si no, el del teléfono.
+  - **Solo micrófono del teléfono**: ignora el auricular aunque esté enchufado.
+  - **Solo auricular / micrófono externo**: auricular por cable de 3.5 mm o micrófono USB (con cable OTG). Si no hay
+    ninguno conectado, queda en automático y la pantalla lo avisa.
+  La pantalla muestra siempre qué micrófono se está usando realmente ("Audio: auricular con micrófono (cable)").
+- **Corrección**: antes se grababa con la fuente de audio `CAMCORDER`, que ignora el auricular y usa siempre el
+  micrófono del teléfono. Ahora se usa la fuente `MIC`, que Android enruta correctamente al dispositivo conectado.
+  El nivel de volumen puede cambiar respecto a la versión anterior.
+- No se admiten auriculares Bluetooth como micrófono (requieren un manejo aparte).
+
 ## Novedades de la versión 1.4
 
 - **Fecha y hora dentro del video** (`AAAA-MM-DD HH:MM:SS`), siempre en la parte de **arriba**. Se configura en la app:
