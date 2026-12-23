@@ -69,6 +69,16 @@ object PrefsManager {
             .edit().putInt("rotation", normalized).apply()
     }
 
+    // Micrófono de grabación: 0 = automático, 1 = solo teléfono, 2 = auricular/externo
+    fun getAudioInput(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt("audio_input", AudioInputChoice.AUTO)
+            .let { if (it == AudioInputChoice.PHONE || it == AudioInputChoice.EXTERNAL) it else AudioInputChoice.AUTO }
+
+    fun saveAudioInput(context: Context, mode: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("audio_input", mode).apply()
+    }
+
     // Fecha y hora dentro del video (siempre arriba)
     const val DEFAULT_TIMESTAMP_SIZE = 3   // 1 (muy pequeña) .. 6 (enorme)
 
