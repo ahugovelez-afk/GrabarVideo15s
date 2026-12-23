@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvRotationLabel: TextView
     private lateinit var cbAutoBrightness: CheckBox
     private lateinit var cbTimestamp: CheckBox
+    private lateinit var spAudioInput: Spinner
     private lateinit var spTsAlign: Spinner
     private lateinit var spTsSize: Spinner
 
@@ -86,8 +87,10 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             tvIpUrl.text = "Stream JPG: ${CameraRecorderService.currentIpUrl.get()}"
             val auto = CameraRecorderService.autoBrightnessInfo.get()
+            val audio = CameraRecorderService.audioInputInfo.get()
             tvStatus.text = "Estado: ${CameraRecorderService.currentStatusText.get()}" +
-                if (!auto.isNullOrEmpty()) "\n$auto" else ""
+                (if (!auto.isNullOrEmpty()) "\n$auto" else "") +
+                (if (!audio.isNullOrEmpty()) "\n$audio" else "")
             uiHandler.postDelayed(this, 1000)
         }
     }
@@ -173,6 +176,7 @@ class MainActivity : AppCompatActivity() {
         tvRotationLabel = findViewById(R.id.tvRotationLabel)
         cbAutoBrightness = findViewById(R.id.cbAutoBrightness)
         cbTimestamp = findViewById(R.id.cbTimestamp)
+        spAudioInput = findViewById(R.id.spAudioInput)
         spTsAlign = findViewById(R.id.spTsAlign)
         spTsSize = findViewById(R.id.spTsSize)
         val btnRotate: Button = findViewById(R.id.btnRotate)
@@ -284,6 +288,17 @@ class MainActivity : AppCompatActivity() {
 
         cbAutoBrightness.isChecked = PrefsManager.isAutoBrightness(this)
         updateRotationLabel()
+
+        // Micrófono de grabación
+        spAudioInput.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf(
+                "Automático (usa el auricular si está conectado)",
+                "Solo micrófono del teléfono",
+                "Solo auricular / micrófono externo"
+            )
+        )
+        spAudioInput.setSelection(PrefsManager.getAudioInput(this))
 
         // Fecha y hora en el video
         cbTimestamp.isChecked = PrefsManager.isTimestampEnabled(this)
@@ -533,6 +548,8 @@ class MainActivity : AppCompatActivity() {
 
         val chosenEv = minExp + sbExposure.progress
         val chosenQuality = sbQuality.progress.coerceAtLeast(1)
+
+        PrefsManager.saveAudioInput(this, spAudioInput.selectedItemPosition)
 
         PrefsManager.saveTimestamp(
             this,
