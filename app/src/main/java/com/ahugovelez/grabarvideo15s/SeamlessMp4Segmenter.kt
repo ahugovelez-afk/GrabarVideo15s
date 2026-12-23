@@ -323,28 +323,41 @@ class SeamlessMp4Segmenter(
             val pcmBuf = ByteArray(2048)
             val bufferInfo = MediaCodec.BufferInfo()
 
-            while (isRunning.get()) {
-                val read = record.read(pcmBuf, 0, pcmBuf.size)
-                if (read > 0) {
-                    val nowMs = System.currentTimeMillis()
-                    if (nowMs - lastRouteInfoMs >= 3000L) {
-                        lastRouteInfoMs = nowMs
-                        publishAudioRoute(record, externalMissing)
-                    }
-                    val ptsUs = (System.nanoTime() - baseNanoTime) / 1000L
-                    try {
-                        val inIdx = encoder.dequeueInputBuffer(5000)
-                        if (inIdx >= 0) {
-                            val inBuf = encoder.getInputBuffer(inIdx)
-                            inBuf?.clear()
-                            inBuf?.put(pcmBuf, 0, read)
-                            encoder.queueInputBuffer(inIdx, 0, read, ptsUs, 0)
-                        }
-                        drainEncoder(encoder, bufferInfo, isVideo = false)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
+			while (isRunning.get()) {
+				val read = record.read(pcmBuf, 0, pcmBuf.size)
+				if (read > 0) {
+					// +25 % de volumen hardcodeado (gain 1.25) sobre PCM 16-bit
+					val gain = 1.25f
+					var i = 0
+					while (i + 1 < read) {
+						val sample = (pcmBuf[i].toInt() and 0xFF) or (pcmBuf[i + 1].toInt() shl 8)
+						var amplified = (sample * gain).toInt()
+						if (amplified > 32767) amplified = 32767
+						else if (amplified < -32768) amplified = -32768
+						pcmBuf[i] = (amplified and 0xFF).toByte()
+						pcmBuf[i + 1] = ((amplified shr 8) and 0xFF).toByte()
+						i += 2
+					}
+
+					val nowMs = System.currentTimeMillis()
+					if (nowMs - lastRouteInfoMs >= 3000L) {
+						lastRouteInfoMs = nowMs
+						publishAudioRoute(record, externalMissing)
+					}
+					val ptsUs = (System.nanoTime() - baseNanoTime) / 1000L
+					try {
+						val inIdx = encoder.dequeueInputBuffer(5000)
+						if (inIdx >= 0) {
+							val inBuf = encoder.getInputBuffer(inIdx)
+							inBuf?.clear()
+							inBuf?.put(pcmBuf, 0, read)
+							encoder.queueInputBuffer(inIdx, 0, read, ptsUs, 0)
+						}
+						drainEncoder(encoder, bufferInfo, isVideo = false)
+					} catch (_: Exception) {
+					}
+				}
+			}
         }, "AudioCaptureThread").apply { start() }
     }
 
