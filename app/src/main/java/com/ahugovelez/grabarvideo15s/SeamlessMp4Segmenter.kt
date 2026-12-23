@@ -1,9 +1,11 @@
 package com.ahugovelez.grabarvideo15s
 
+import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.Image
 import android.media.MediaCodec
@@ -11,6 +13,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -34,12 +37,14 @@ import java.util.concurrent.atomic.AtomicInteger
  *  - Tiempos de cada archivo normalizados a 0 (duración correcta en cualquier reproductor).
  */
 class SeamlessMp4Segmenter(
+    private val context: Context,
     private val outputDir: File,
     private val width: Int,
     private val height: Int,
     private val fps: Int,
     private val videoBitrate: Int,
     private val rotationDegrees: Int = 0,
+    private val audioInputMode: Int = AudioInputChoice.AUTO,
     private val timestampEnabled: Boolean = false,
     private val timestampAlignRight: Boolean = false,
     private val timestampScale: Int = PrefsManager.DEFAULT_TIMESTAMP_SIZE,
@@ -144,6 +149,7 @@ class SeamlessMp4Segmenter(
 
     fun stop() {
         if (!isRunning.getAndSet(false)) return
+        CameraRecorderService.audioInputInfo.set("")
         synchronized(frameQueueLock) {
             frameQueueLock.notifyAll()
         }
@@ -287,7 +293,7 @@ class SeamlessMp4Segmenter(
 
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.MIC, // enruta solo al auricular si está conectado (CAMCORDER lo ignoraba)
                 AUDIO_SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -310,14 +316,21 @@ class SeamlessMp4Segmenter(
         }
         audioRecord = record
         audioExpected = true
+        val externalMissing = applyPreferredMicrophone(record)
 
         audioThread = Thread({
+            var lastRouteInfoMs = 0L
             val pcmBuf = ByteArray(2048)
             val bufferInfo = MediaCodec.BufferInfo()
 
             while (isRunning.get()) {
                 val read = record.read(pcmBuf, 0, pcmBuf.size)
                 if (read > 0) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastRouteInfoMs >= 3000L) {
+                        lastRouteInfoMs = nowMs
+                        publishAudioRoute(record, externalMissing)
+                    }
                     val ptsUs = (System.nanoTime() - baseNanoTime) / 1000L
                     try {
                         val inIdx = encoder.dequeueInputBuffer(5000)
@@ -333,6 +346,40 @@ class SeamlessMp4Segmenter(
                 }
             }
         }, "AudioCaptureThread").apply { start() }
+    }
+
+    /**
+     * Pide a Android el micrófono elegido (teléfono o auricular/externo).
+     * @return true si se pidió "externo" pero no hay ninguno conectado (queda en automático).
+     */
+    private fun applyPreferredMicrophone(record: AudioRecord): Boolean {
+        if (audioInputMode == AudioInputChoice.AUTO || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            val wanted = AudioInputChoice.pickDeviceType(audioInputMode, inputs.map { it.type })
+            if (wanted != null) {
+                val device = inputs.first { it.type == wanted }
+                record.setPreferredDevice(device)
+                return false
+            }
+        } catch (_: Exception) {
+        }
+        return audioInputMode == AudioInputChoice.EXTERNAL
+    }
+
+    /** Publica qué micrófono se está usando de verdad (se muestra en la pantalla de la app). */
+    private fun publishAudioRoute(record: AudioRecord, externalMissing: Boolean) {
+        var label = "micrófono"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val routed = record.routedDevice
+                if (routed != null) label = AudioInputChoice.label(routed.type, routed.productName)
+            } catch (_: Exception) {
+            }
+        }
+        val note = if (externalMissing) " (no hay auricular/externo conectado: automático)" else ""
+        CameraRecorderService.audioInputInfo.set("Audio: $label$note")
     }
 
     // ------------------------------------------------------------------ Frame input
