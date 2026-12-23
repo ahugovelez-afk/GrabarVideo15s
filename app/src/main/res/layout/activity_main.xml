@@ -146,6 +146,20 @@
                 android:layout_height="42dp"
                 android:background="#2A2A35" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Micrófono de grabación:"
+                android:textColor="#CCCCCC"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/spAudioInput"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:background="#2A2A35" />
+
             <CheckBox
                 android:id="@+id/cbTimestamp"
                 android:layout_width="match_parent"
