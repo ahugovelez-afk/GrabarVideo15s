@@ -147,6 +147,68 @@
                 android:background="#2A2A35" />
 
             <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Micrófono de grabación:"
+                android:textColor="#CCCCCC"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/spAudioInput"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:background="#2A2A35" />
+
+            <CheckBox
+                android:id="@+id/cbTimestamp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:checked="true"
+                android:text="Mostrar fecha y hora en el video (siempre arriba)"
+                android:textColor="#4CE0B3"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Alineación de la fecha y hora:"
+                android:textColor="#CCCCCC"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/spTsAlign"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:background="#2A2A35" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Tamaño de la fuente (se reduce sola si no entra en el ancho):"
+                android:textColor="#CCCCCC"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/spTsSize"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:background="#2A2A35" />
+
+            <CheckBox
+                android:id="@+id/cbStatusLine"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:checked="true"
+                android:text="Mostrar WiFi (W) y batería (B) en una 2ª línea, ej: W70% B100%"
+                android:textColor="#4CE0B3"
+                android:textSize="13sp" />
+
+            <TextView
                 android:id="@+id/tvRotationLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
