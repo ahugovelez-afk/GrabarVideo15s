@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvRotationLabel: TextView
     private lateinit var cbAutoBrightness: CheckBox
     private lateinit var cbTimestamp: CheckBox
+    private lateinit var cbStatusLine: CheckBox
     private lateinit var spAudioInput: Spinner
     private lateinit var spTsAlign: Spinner
     private lateinit var spTsSize: Spinner
@@ -176,6 +177,7 @@ class MainActivity : AppCompatActivity() {
         tvRotationLabel = findViewById(R.id.tvRotationLabel)
         cbAutoBrightness = findViewById(R.id.cbAutoBrightness)
         cbTimestamp = findViewById(R.id.cbTimestamp)
+        cbStatusLine = findViewById(R.id.cbStatusLine)
         spAudioInput = findViewById(R.id.spAudioInput)
         spTsAlign = findViewById(R.id.spTsAlign)
         spTsSize = findViewById(R.id.spTsSize)
@@ -302,6 +304,7 @@ class MainActivity : AppCompatActivity() {
 
         // Fecha y hora en el video
         cbTimestamp.isChecked = PrefsManager.isTimestampEnabled(this)
+        cbStatusLine.isChecked = PrefsManager.isStatusLineEnabled(this)
         spTsAlign.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item, listOf("Izquierda", "Derecha")
         )
@@ -555,7 +558,8 @@ class MainActivity : AppCompatActivity() {
             this,
             cbTimestamp.isChecked,
             spTsAlign.selectedItemPosition,
-            spTsSize.selectedItemPosition + 1
+            spTsSize.selectedItemPosition + 1,
+            cbStatusLine.isChecked
         )
 
         PrefsManager.saveSettings(
