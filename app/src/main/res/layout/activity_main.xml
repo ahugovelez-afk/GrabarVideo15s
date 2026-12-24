@@ -198,6 +198,16 @@
                 android:layout_height="42dp"
                 android:background="#2A2A35" />
 
+            <CheckBox
+                android:id="@+id/cbStatusLine"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:checked="true"
+                android:text="Mostrar WiFi (W) y batería (B) en una 2ª línea, ej: W70% B100%"
+                android:textColor="#4CE0B3"
+                android:textSize="13sp" />
+
             <TextView
                 android:id="@+id/tvRotationLabel"
                 android:layout_width="match_parent"
