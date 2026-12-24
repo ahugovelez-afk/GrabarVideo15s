@@ -35,6 +35,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPreviewHint: TextView
     private lateinit var tvRotationLabel: TextView
     private lateinit var cbAutoBrightness: CheckBox
+    private lateinit var cbTimestamp: CheckBox
+    private lateinit var cbStatusLine: CheckBox
+    private lateinit var spAudioInput: Spinner
+    private lateinit var spTsAlign: Spinner
+    private lateinit var spTsSize: Spinner
 
     private lateinit var tvIpUrl: TextView
     private lateinit var tvStatus: TextView
@@ -83,8 +88,10 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             tvIpUrl.text = "Stream JPG: ${CameraRecorderService.currentIpUrl.get()}"
             val auto = CameraRecorderService.autoBrightnessInfo.get()
+            val audio = CameraRecorderService.audioInputInfo.get()
             tvStatus.text = "Estado: ${CameraRecorderService.currentStatusText.get()}" +
-                if (!auto.isNullOrEmpty()) "\n$auto" else ""
+                (if (!auto.isNullOrEmpty()) "\n$auto" else "") +
+                (if (!audio.isNullOrEmpty()) "\n$audio" else "")
             uiHandler.postDelayed(this, 1000)
         }
     }
@@ -169,6 +176,11 @@ class MainActivity : AppCompatActivity() {
         tvPreviewHint = findViewById(R.id.tvPreviewHint)
         tvRotationLabel = findViewById(R.id.tvRotationLabel)
         cbAutoBrightness = findViewById(R.id.cbAutoBrightness)
+        cbTimestamp = findViewById(R.id.cbTimestamp)
+        cbStatusLine = findViewById(R.id.cbStatusLine)
+        spAudioInput = findViewById(R.id.spAudioInput)
+        spTsAlign = findViewById(R.id.spTsAlign)
+        spTsSize = findViewById(R.id.spTsSize)
         val btnRotate: Button = findViewById(R.id.btnRotate)
 
         tvIpUrl = findViewById(R.id.tvIpUrl)
@@ -278,6 +290,30 @@ class MainActivity : AppCompatActivity() {
 
         cbAutoBrightness.isChecked = PrefsManager.isAutoBrightness(this)
         updateRotationLabel()
+
+        // Micrófono de grabación
+        spAudioInput.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf(
+                "Automático (usa el auricular si está conectado)",
+                "Solo micrófono del teléfono",
+                "Solo auricular / micrófono externo"
+            )
+        )
+        spAudioInput.setSelection(PrefsManager.getAudioInput(this))
+
+        // Fecha y hora en el video
+        cbTimestamp.isChecked = PrefsManager.isTimestampEnabled(this)
+        cbStatusLine.isChecked = PrefsManager.isStatusLineEnabled(this)
+        spTsAlign.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, listOf("Izquierda", "Derecha")
+        )
+        spTsAlign.setSelection(PrefsManager.getTimestampAlign(this))
+        spTsSize.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf("1 - Muy pequeña", "2 - Pequeña", "3 - Mediana", "4 - Grande", "5 - Muy grande", "6 - Enorme")
+        )
+        spTsSize.setSelection(PrefsManager.getTimestampSize(this) - 1)
 
         // 1. ISO Manual
         cbManualIso.isChecked = PrefsManager.isManualIsoEnabled(this)
@@ -515,6 +551,16 @@ class MainActivity : AppCompatActivity() {
 
         val chosenEv = minExp + sbExposure.progress
         val chosenQuality = sbQuality.progress.coerceAtLeast(1)
+
+        PrefsManager.saveAudioInput(this, spAudioInput.selectedItemPosition)
+
+        PrefsManager.saveTimestamp(
+            this,
+            cbTimestamp.isChecked,
+            spTsAlign.selectedItemPosition,
+            spTsSize.selectedItemPosition + 1,
+            cbStatusLine.isChecked
+        )
 
         PrefsManager.saveSettings(
             this,
