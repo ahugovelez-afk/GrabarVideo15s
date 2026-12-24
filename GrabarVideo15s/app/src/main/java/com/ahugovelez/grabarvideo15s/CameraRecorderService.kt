@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.Camera
@@ -17,6 +18,8 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -40,6 +43,9 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         private const val NOTIFICATION_ID = 202
         private const val MS_TO_NS = 1_000_000L
 
+        // ISO que se fija "sí o sí" de noche. Se limita al máximo real del sensor (en tu Moto E6 Play: 6400).
+        private const val NIGHT_ISO_TARGET = 6400
+
         val isRunning = AtomicReference(false)
         val currentStatusText = AtomicReference("Detenido")
         val currentIpUrl = AtomicReference("http://0.0.0.0:$HTTP_PORT/shot.jpg")
@@ -62,6 +68,12 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
 
         // Texto informativo del control de brillo automático
         val autoBrightnessInfo = AtomicReference("")
+
+        // Micrófono que se está usando realmente (teléfono, auricular, USB...)
+        val audioInputInfo = AtomicReference("")
+
+        // Texto de la 2ª línea del video, p. ej. "W70% B100%+" (WiFi y batería)
+        val statusLine = AtomicReference("")
 
         fun startService(context: Context) {
             PrefsManager.setServiceEnabled(context, true)
@@ -118,6 +130,18 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     private var aeCompMin = 0
     private var aeCompMax = 0
     private var userEv = 0
+    private var nightCapable = false
+    private val nightDetector = NightModeDetector()
+    private val statusLineTick = object : Runnable {
+        override fun run() {
+            try {
+                statusLine.set(buildStatusLine())
+            } catch (_: Exception) {
+            }
+            mainHandler.postDelayed(this, 3000L)
+        }
+    }
+
     private val autoTick = object : Runnable {
         override fun run() {
             try {
@@ -398,6 +422,8 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
                         aeCompMax = compRange.upper
                         userEv = evStep.coerceIn(compRange.lower, compRange.upper)
                         adaptiveWanted = true
+                        // Solo se puede fijar el ISO a mano si el sensor soporta control manual
+                        nightCapable = supportsManual
                     }
                 }
             }
@@ -569,12 +595,18 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         rotationDeg = PrefsManager.getRotation(this)
 
         segmenter = SeamlessMp4Segmenter(
+            context = applicationContext,
             outputDir = outDir,
             width = actualWidth,
             height = actualHeight,
             fps = PrefsManager.getFps(this),
             videoBitrate = bitrate,
             rotationDegrees = rotationDeg,
+            audioInputMode = PrefsManager.getAudioInput(this),
+            timestampEnabled = PrefsManager.isTimestampEnabled(this),
+            timestampAlignRight = PrefsManager.getTimestampAlign(this) == 1,
+            timestampStatusLine = PrefsManager.isStatusLineEnabled(this),
+            timestampScale = PrefsManager.getTimestampSize(this),
             onSegmentCompleted = { _ -> },
             onStatsUpdated = { count, info ->
                 segmentsRecorded = count
@@ -585,6 +617,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
                 updateNotification(status)
             }
         ).apply { start() }
+        startStatusLine()
     }
 
     private fun publishLatestJpeg() {
@@ -639,6 +672,7 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     }
 
     private fun stopCameraAndRecording() {
+        stopStatusLine()
         stopAutoBrightness()
         stopCamera2Only()
 
@@ -684,9 +718,54 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         return pool.minWithOrNull(compareBy<Int>({ lowers[it] }, { uppers[it] })) ?: -1
     }
 
+    /** Lee batería y WiFi cada 3 s en el hilo principal (nunca en el hilo del video). */
+    private fun startStatusLine() {
+        mainHandler.removeCallbacks(statusLineTick)
+        if (PrefsManager.isTimestampEnabled(this) && PrefsManager.isStatusLineEnabled(this)) {
+            mainHandler.post(statusLineTick)
+        } else {
+            statusLine.set("")
+        }
+    }
+
+    private fun stopStatusLine() {
+        mainHandler.removeCallbacks(statusLineTick)
+        statusLine.set("")
+    }
+
+    private fun buildStatusLine(): String {
+        // WiFi: señal en % aproximado, o null si no hay WiFi conectado
+        var wifiPct: Int? = null
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val info = wm.connectionInfo
+            if (info != null && info.networkId != -1 && info.rssi > -127) {
+                wifiPct = StatusLineFormat.wifiPercent(info.rssi)
+            }
+        } catch (_: Exception) {
+        }
+
+        // Batería: no requiere permisos (aviso del sistema)
+        var batPct: Int? = null
+        var charging = false
+        try {
+            val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (i != null) {
+                val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                if (level >= 0 && scale > 0) batPct = (level * 100) / scale
+                val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+            }
+        } catch (_: Exception) {
+        }
+        return StatusLineFormat.format(wifiPct, batPct, charging)
+    }
+
     private fun startAutoBrightness() {
         mainHandler.removeCallbacks(autoTick)
         autoController = AutoBrightnessController().also { it.reset() }
+        nightDetector.reset()
         autoEnabled = true
         autoBrightnessInfo.set("Brillo auto: midiendo...")
         mainHandler.postDelayed(autoTick, 2000L)
@@ -695,6 +774,8 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
     private fun stopAutoBrightness() {
         autoEnabled = false
         mainHandler.removeCallbacks(autoTick)
+        nightDetector.reset()
+        nightCapable = false
         autoController = null
         autoBrightnessInfo.set("")
     }
@@ -704,10 +785,67 @@ class CameraRecorderService : Service(), Camera.PreviewCallback {
         val luma = segmenter?.latestMeanLuma ?: -1
         if (luma < 0) return
 
+        // MODO NOCHE: ISO fijo en el máximo. Solo se vigila si ya amaneció.
+        if (nightDetector.isNight) {
+            if (nightDetector.update(luma, true)) {
+                exitNightMode()
+            } else {
+                autoBrightnessInfo.set("NOCHE: ISO ${nightIso()} fijo (máx.), luma $luma/255")
+            }
+            return
+        }
+
+        // MODO DÍA/AUTO: corrección de EV según el brillo medido
         val changed = ctl.update(luma, aeCompMin - userEv, aeCompMax - userEv)
         val ev = (userEv + ctl.offset).coerceIn(aeCompMin, aeCompMax)
         autoBrightnessInfo.set("Brillo auto: luma $luma/255, EV ${if (ev > 0) "+" else ""}$ev")
         if (changed) applyExposureCompensation(ev)
+
+        // Si el EV ya llegó a su tope y la imagen sigue oscura -> es de noche: ISO al máximo
+        if (nightCapable && nightDetector.update(luma, ev >= aeCompMax)) {
+            enterNightMode()
+        }
+    }
+
+    private fun nightIso(): Int = NIGHT_ISO_TARGET.coerceIn(minIsoHw, maxIsoHw)
+
+    /** Pasa a exposición manual con el ISO al máximo (la cámara deja de elegir el ISO por su cuenta). */
+    private fun enterNightMode() {
+        val builder = repeatingBuilder
+        val session = captureSession
+        if (builder == null || session == null) {
+            nightDetector.reset()
+            return
+        }
+        // Tiempo de exposición = duración de un cuadro a los FPS elegidos (más luz bajando los FPS)
+        val fps = PrefsManager.getFps(this).coerceAtLeast(5)
+        val exposureNs = (1_000_000_000L / fps).coerceIn(minExposureNs, maxExposureNs)
+        val frameNs = (exposureNs + 500_000L).coerceAtMost(maxFrameDurationNs)
+
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, nightIso())
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, minOf(exposureNs, frameNs))
+        builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameNs)
+        try {
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+            autoBrightnessInfo.set("NOCHE: ISO ${nightIso()} fijo (máx.)")
+        } catch (_: Exception) {
+            nightDetector.reset()
+        }
+    }
+
+    /** Vuelve al modo automático normal (AE encendido) cuando amanece. */
+    private fun exitNightMode() {
+        autoController?.reset()
+        val builder = repeatingBuilder
+        val session = captureSession
+        if (builder == null || session == null) return
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, userEv)
+        try {
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+        } catch (_: Exception) {
+        }
     }
 
     private fun applyExposureCompensation(ev: Int) {
