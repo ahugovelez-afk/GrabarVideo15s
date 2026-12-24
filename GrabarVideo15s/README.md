@@ -48,6 +48,49 @@ la etiqueta muestra el tamaño estimado por video.
   El giro se hace **dentro del mismo paso de conversión que ya existía** (no agrega una pasada extra), con
   bloques de 32x32 para aprovechar el caché. Con 0° el costo es idéntico al anterior.
 
+## Novedades de la versión 1.6
+
+- **WiFi y batería en el video**: una segunda línea bajo la fecha y hora, por ejemplo `W70% B100%+`
+  (casilla "Mostrar WiFi (W) y batería (B)", activada por defecto; solo se muestra si la fecha y hora está activada).
+  - `W` = señal WiFi en %, o `W--` si no hay WiFi conectado. Es una conversión aproximada de la señal en dBm
+    (-100 dBm = 0 %, -50 dBm o mejor = 100 %): sirve para comparar lugares, no como medida exacta.
+  - `B` = batería en %, con un `+` al final mientras carga.
+  - Misma alineación (izquierda/derecha), mismo tamaño y mismo borde negro que la fecha.
+  - Los datos se leen cada 3 segundos fuera del hilo del video, así que no afecta la fluidez.
+
+## Novedades de la versión 1.5
+
+- **Selector de micrófono** (sección "Micrófono de grabación"):
+  - **Automático** (por defecto): usa el auricular con micrófono si está conectado; si no, el del teléfono.
+  - **Solo micrófono del teléfono**: ignora el auricular aunque esté enchufado.
+  - **Solo auricular / micrófono externo**: auricular por cable de 3.5 mm o micrófono USB (con cable OTG). Si no hay
+    ninguno conectado, queda en automático y la pantalla lo avisa.
+  La pantalla muestra siempre qué micrófono se está usando realmente ("Audio: auricular con micrófono (cable)").
+- **Corrección**: antes se grababa con la fuente de audio `CAMCORDER`, que ignora el auricular y usa siempre el
+  micrófono del teléfono. Ahora se usa la fuente `MIC`, que Android enruta correctamente al dispositivo conectado.
+  El nivel de volumen puede cambiar respecto a la versión anterior.
+- No se admiten auriculares Bluetooth como micrófono (requieren un manejo aparte).
+
+## Novedades de la versión 1.4
+
+- **Fecha y hora dentro del video** (`AAAA-MM-DD HH:MM:SS`), siempre en la parte de **arriba**. Se configura en la app:
+  casilla para activarla, **alineación Izquierda/Derecha** y **tamaño de la fuente** (1 a 6). Se aplica con
+  *GUARDAR Y APLICAR CAMBIOS*. También aparece en la vista previa y en el stream HTTP.
+  - Sin Canvas ni Bitmap: se escribe directo en el plano de brillo del cuadro, con borde negro para leerse sobre
+    cualquier fondo. El texto se genera 1 vez por segundo y por cuadro solo se copian unos miles de bytes
+    (medido: menos de 10 microsegundos por cuadro), así que no resta fluidez.
+  - Sale siempre derecho con cualquier giro de 0°, 90°, 180° o 270°.
+  - Si el tamaño elegido no entra en el ancho del video, se reduce solo (por ejemplo, tamaño 6 en 640 px).
+
+## Novedades de la versión 1.3
+
+- **Modo noche con ISO fijo al máximo**: cuando el brillo automático ya llegó al tope de compensación y la
+  imagen sigue oscura durante 3 s, la app pasa a exposición manual con el **ISO al máximo del sensor (6400 en el
+  Moto E6 Play)** y el tiempo de exposición de un cuadro a los FPS elegidos (bajá los FPS para más luz).
+  Al amanecer (imagen clara con el ISO al máximo durante 2 s) vuelve al modo automático. La pantalla muestra
+  "NOCHE: ISO 6400 fijo". Requiere sensor con control manual (Camera2); en el respaldo Camera1 no se aplica.
+  Para otro ISO nocturno, cambiar `NIGHT_ISO_TARGET` en `CameraRecorderService.kt`.
+
 ## Correcciones incluidas
 
 - El audio podía quedar fuera del archivo si el codificador de video arrancaba antes que el de audio. Ahora el MP4
