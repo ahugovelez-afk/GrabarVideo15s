@@ -69,6 +69,46 @@ object PrefsManager {
             .edit().putInt("rotation", normalized).apply()
     }
 
+    // Micrófono de grabación: 0 = automático, 1 = solo teléfono, 2 = auricular/externo
+    fun getAudioInput(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt("audio_input", AudioInputChoice.AUTO)
+            .let { if (it == AudioInputChoice.PHONE || it == AudioInputChoice.EXTERNAL) it else AudioInputChoice.AUTO }
+
+    fun saveAudioInput(context: Context, mode: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("audio_input", mode).apply()
+    }
+
+    // Fecha y hora dentro del video (siempre arriba)
+    const val DEFAULT_TIMESTAMP_SIZE = 3   // 1 (muy pequeña) .. 6 (enorme)
+
+    fun isTimestampEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("timestamp_enabled", true)
+
+    /** 0 = izquierda, 1 = derecha */
+    fun getTimestampAlign(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt("timestamp_align", 0).let {
+            if (it == 1) 1 else 0
+        }
+
+    fun getTimestampSize(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt("timestamp_size", DEFAULT_TIMESTAMP_SIZE)
+            .coerceIn(TimestampOverlay.MIN_SCALE, TimestampOverlay.MAX_SCALE)
+
+    // Segunda línea con WiFi (W) y batería (B), bajo la fecha y hora
+    fun isStatusLineEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("status_line_enabled", true)
+
+    fun saveTimestamp(context: Context, enabled: Boolean, align: Int, size: Int, statusLine: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("timestamp_enabled", enabled)
+            .putBoolean("status_line_enabled", statusLine)
+            .putInt("timestamp_align", if (align == 1) 1 else 0)
+            .putInt("timestamp_size", size.coerceIn(TimestampOverlay.MIN_SCALE, TimestampOverlay.MAX_SCALE))
+            .apply()
+    }
+
     // Brillo automático día/noche (sube de noche, baja de día)
     fun isAutoBrightness(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("auto_brightness", true)
