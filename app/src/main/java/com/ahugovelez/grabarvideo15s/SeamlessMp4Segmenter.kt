@@ -47,6 +47,7 @@ class SeamlessMp4Segmenter(
     private val audioInputMode: Int = AudioInputChoice.AUTO,
     private val timestampEnabled: Boolean = false,
     private val timestampAlignRight: Boolean = false,
+    private val timestampStatusLine: Boolean = false,
     private val timestampScale: Int = PrefsManager.DEFAULT_TIMESTAMP_SIZE,
     private val onSegmentCompleted: (File) -> Unit,
     private val onStatsUpdated: (segmentsCount: Int, currentFileName: String) -> Unit
@@ -79,7 +80,11 @@ class SeamlessMp4Segmenter(
 
     // Fecha y hora dibujada directamente en el plano de brillo (sin Canvas, sin costo apreciable)
     private val timestampOverlay: TimestampOverlay? =
-        if (timestampEnabled) TimestampOverlay(outWidth, outHeight, timestampScale, timestampAlignRight) else null
+        if (timestampEnabled) {
+            TimestampOverlay(outWidth, outHeight, timestampScale, timestampAlignRight, timestampStatusLine)
+        } else {
+            null
+        }
 
     /** Brillo medio (0..255) del último cuadro analizado, o -1 si aún no hay datos. */
     @Volatile var latestMeanLuma: Int = -1
@@ -323,41 +328,28 @@ class SeamlessMp4Segmenter(
             val pcmBuf = ByteArray(2048)
             val bufferInfo = MediaCodec.BufferInfo()
 
-			while (isRunning.get()) {
-				val read = record.read(pcmBuf, 0, pcmBuf.size)
-				if (read > 0) {
-					// +25 % de volumen hardcodeado (gain 1.25) sobre PCM 16-bit
-					val gain = 1.25f
-					var i = 0
-					while (i + 1 < read) {
-						val sample = (pcmBuf[i].toInt() and 0xFF) or (pcmBuf[i + 1].toInt() shl 8)
-						var amplified = (sample * gain).toInt()
-						if (amplified > 32767) amplified = 32767
-						else if (amplified < -32768) amplified = -32768
-						pcmBuf[i] = (amplified and 0xFF).toByte()
-						pcmBuf[i + 1] = ((amplified shr 8) and 0xFF).toByte()
-						i += 2
-					}
-
-					val nowMs = System.currentTimeMillis()
-					if (nowMs - lastRouteInfoMs >= 3000L) {
-						lastRouteInfoMs = nowMs
-						publishAudioRoute(record, externalMissing)
-					}
-					val ptsUs = (System.nanoTime() - baseNanoTime) / 1000L
-					try {
-						val inIdx = encoder.dequeueInputBuffer(5000)
-						if (inIdx >= 0) {
-							val inBuf = encoder.getInputBuffer(inIdx)
-							inBuf?.clear()
-							inBuf?.put(pcmBuf, 0, read)
-							encoder.queueInputBuffer(inIdx, 0, read, ptsUs, 0)
-						}
-						drainEncoder(encoder, bufferInfo, isVideo = false)
-					} catch (_: Exception) {
-					}
-				}
-			}
+            while (isRunning.get()) {
+                val read = record.read(pcmBuf, 0, pcmBuf.size)
+                if (read > 0) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastRouteInfoMs >= 3000L) {
+                        lastRouteInfoMs = nowMs
+                        publishAudioRoute(record, externalMissing)
+                    }
+                    val ptsUs = (System.nanoTime() - baseNanoTime) / 1000L
+                    try {
+                        val inIdx = encoder.dequeueInputBuffer(5000)
+                        if (inIdx >= 0) {
+                            val inBuf = encoder.getInputBuffer(inIdx)
+                            inBuf?.clear()
+                            inBuf?.put(pcmBuf, 0, read)
+                            encoder.queueInputBuffer(inIdx, 0, read, ptsUs, 0)
+                        }
+                        drainEncoder(encoder, bufferInfo, isVideo = false)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }, "AudioCaptureThread").apply { start() }
     }
 
@@ -563,7 +555,7 @@ class SeamlessMp4Segmenter(
                     lastJpegEncodeMs = nowMs
                     try {
                         packRotated(localWorkYuv, nv21ForJpeg, MODE_NV21)
-                        timestampOverlay?.draw(nv21ForJpeg, nowMs)
+                        timestampOverlay?.draw(nv21ForJpeg, nowMs, CameraRecorderService.statusLine.get())
                         jpegStream.reset()
                         val yuvImg = YuvImage(nv21ForJpeg, ImageFormat.NV21, outWidth, outHeight, null)
                         if (yuvImg.compressToJpeg(jpegRect, 70, jpegStream)) {
@@ -588,7 +580,7 @@ class SeamlessMp4Segmenter(
                 val isSemiPlanar =
                     colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
                 packRotated(localWorkYuv, encoderInputYuv, if (isSemiPlanar) MODE_NV12 else MODE_I420)
-                timestampOverlay?.draw(encoderInputYuv, nowMs)
+                timestampOverlay?.draw(encoderInputYuv, nowMs, CameraRecorderService.statusLine.get())
 
                 val encoder = videoEncoder
                 if (isRunning.get() && encoder != null) {
