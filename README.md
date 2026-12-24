@@ -48,6 +48,16 @@ la etiqueta muestra el tamaño estimado por video.
   El giro se hace **dentro del mismo paso de conversión que ya existía** (no agrega una pasada extra), con
   bloques de 32x32 para aprovechar el caché. Con 0° el costo es idéntico al anterior.
 
+## Novedades de la versión 1.6
+
+- **WiFi y batería en el video**: una segunda línea bajo la fecha y hora, por ejemplo `W70% B100%+`
+  (casilla "Mostrar WiFi (W) y batería (B)", activada por defecto; solo se muestra si la fecha y hora está activada).
+  - `W` = señal WiFi en %, o `W--` si no hay WiFi conectado. Es una conversión aproximada de la señal en dBm
+    (-100 dBm = 0 %, -50 dBm o mejor = 100 %): sirve para comparar lugares, no como medida exacta.
+  - `B` = batería en %, con un `+` al final mientras carga.
+  - Misma alineación (izquierda/derecha), mismo tamaño y mismo borde negro que la fecha.
+  - Los datos se leen cada 3 segundos fuera del hilo del video, así que no afecta la fluidez.
+
 ## Novedades de la versión 1.5
 
 - **Selector de micrófono** (sección "Micrófono de grabación"):
