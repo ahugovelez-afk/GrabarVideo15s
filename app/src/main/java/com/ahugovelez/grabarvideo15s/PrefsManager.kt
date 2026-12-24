@@ -96,9 +96,14 @@ object PrefsManager {
             .getInt("timestamp_size", DEFAULT_TIMESTAMP_SIZE)
             .coerceIn(TimestampOverlay.MIN_SCALE, TimestampOverlay.MAX_SCALE)
 
-    fun saveTimestamp(context: Context, enabled: Boolean, align: Int, size: Int) {
+    // Segunda línea con WiFi (W) y batería (B), bajo la fecha y hora
+    fun isStatusLineEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("status_line_enabled", true)
+
+    fun saveTimestamp(context: Context, enabled: Boolean, align: Int, size: Int, statusLine: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("timestamp_enabled", enabled)
+            .putBoolean("status_line_enabled", statusLine)
             .putInt("timestamp_align", if (align == 1) 1 else 0)
             .putInt("timestamp_size", size.coerceIn(TimestampOverlay.MIN_SCALE, TimestampOverlay.MAX_SCALE))
             .apply()
