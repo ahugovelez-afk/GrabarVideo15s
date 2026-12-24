@@ -6,7 +6,8 @@ import java.util.Locale
 
 /**
  * Dibuja la fecha y hora ("2026-12-21 23:45:10") sobre el plano de brillo (Y) del cuadro,
- * siempre en la parte de ARRIBA, alineada a la izquierda o a la derecha.
+ * siempre en la parte de ARRIBA, alineada a la izquierda o a la derecha. Opcionalmente agrega
+ * una segunda línea con el estado ("W70% B100%": WiFi y batería).
  *
  * Por qué no resta fluidez:
  *  - No usa Canvas ni Bitmap: escribe directamente en el buffer que va al codificador.
@@ -21,7 +22,8 @@ class TimestampOverlay(
     private val frameWidth: Int,
     private val frameHeight: Int,
     requestedScale: Int,
-    private val alignRight: Boolean
+    private val alignRight: Boolean,
+    private val showStatusLine: Boolean = false
 ) {
     companion object {
         const val MIN_SCALE = 1
@@ -44,6 +46,10 @@ class TimestampOverlay(
             '7' -> intArrayOf(0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000)
             '8' -> intArrayOf(0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110)
             '9' -> intArrayOf(0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100)
+            'W' -> intArrayOf(0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001)
+            'B' -> intArrayOf(0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110)
+            '%' -> intArrayOf(0b11000, 0b11001, 0b00010, 0b00100, 0b01000, 0b10011, 0b00011)
+            '+' -> intArrayOf(0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0)
             '-' -> intArrayOf(0, 0, 0, 0b11111, 0, 0, 0)
             ':' -> intArrayOf(0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0)
             else -> intArrayOf(0, 0, 0, 0, 0, 0, 0)
@@ -52,7 +58,9 @@ class TimestampOverlay(
         private fun outlineFor(scale: Int) = (scale + 1) / 2
         private fun marginFor(scale: Int) = maxOf(4, scale * 2)
         private fun stampWidthFor(scale: Int) = (TEXT_LEN * CELL_W - 1) * scale + 2 * outlineFor(scale)
-        private fun stampHeightFor(scale: Int) = GLYPH_H * scale + 2 * outlineFor(scale)
+        private fun lineGapFor(scale: Int) = 2 * scale
+        private fun stampHeightFor(scale: Int, lines: Int) =
+            lines * GLYPH_H * scale + (lines - 1) * lineGapFor(scale) + 2 * outlineFor(scale)
     }
 
     private val scale: Int
@@ -71,6 +79,7 @@ class TimestampOverlay(
     private val blackY: Byte = 16
 
     private var lastSecond = -1L
+    private var lastStatus = ""
     private val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
     private val date = Date()
 
@@ -81,7 +90,7 @@ class TimestampOverlay(
         scale = s
         outline = outlineFor(s)
         stampW = stampWidthFor(s)
-        stampH = stampHeightFor(s)
+        stampH = stampHeightFor(s, if (showStatusLine) 2 else 1)
 
         val margin = marginFor(s)
         fits = stampW <= frameWidth && stampH + margin <= frameHeight
@@ -99,12 +108,14 @@ class TimestampOverlay(
     }
 
     /** Dibuja el sello sobre el plano Y (inicio de [y]); 'y' tiene filas de frameWidth bytes. */
-    fun draw(y: ByteArray, nowMs: Long) {
+    fun draw(y: ByteArray, nowMs: Long, statusText: String = "") {
         if (!fits) return
         val second = nowMs / 1000L
-        if (second != lastSecond) {
+        val status = if (showStatusLine) statusText else ""
+        if (second != lastSecond || status != lastStatus) {
             lastSecond = second
-            render(nowMs)
+            lastStatus = status
+            render(nowMs, status)
         }
 
         var src = 0
@@ -118,12 +129,8 @@ class TimestampOverlay(
         }
     }
 
-    /** Genera el texto con su borde negro (una vez por segundo). */
-    private fun render(nowMs: Long) {
-        date.time = nowMs
-        val text = formatter.format(date)
-
-        java.util.Arrays.fill(mask, 0.toByte())
+    /** Escribe 'text' en la máscara con la fuente 5x7 ampliada, desde (originX, originY). */
+    private fun drawText(text: String, originX: Int, originY: Int = outline) {
         for (i in 0 until minOf(text.length, TEXT_LEN)) {
             val rows = glyphRows(text[i])
             for (gy in 0 until GLYPH_H) {
@@ -131,14 +138,30 @@ class TimestampOverlay(
                 if (bits == 0) continue
                 for (gx in 0 until GLYPH_W) {
                     if ((bits shr (GLYPH_W - 1 - gx)) and 1 == 0) continue
-                    val px = outline + (i * CELL_W + gx) * scale
-                    val py = outline + gy * scale
+                    val px = originX + (i * CELL_W + gx) * scale
+                    val py = originY + gy * scale
                     for (dy in 0 until scale) {
                         val base = (py + dy) * stampW + px
                         for (dx in 0 until scale) mask[base + dx] = 1
                     }
                 }
             }
+        }
+    }
+
+    /** Genera el texto con su borde negro (una vez por segundo, o cuando cambia el estado). */
+    private fun render(nowMs: Long, status: String) {
+        date.time = nowMs
+        val text = formatter.format(date)
+
+        java.util.Arrays.fill(mask, 0.toByte())
+        drawText(text, outline)
+
+        if (showStatusLine && status.isNotEmpty()) {
+            val shown = status.take(TEXT_LEN)
+            // La 2ª línea se alinea al mismo lado que la fecha
+            val startX = if (alignRight) outline + (TEXT_LEN - shown.length) * CELL_W * scale else outline
+            drawText(shown, startX, outline + GLYPH_H * scale + lineGapFor(scale))
         }
 
         // Borde: dilatación del texto, horizontal y luego vertical (barato)
